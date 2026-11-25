@@ -78,8 +78,42 @@ function formatRevisionNotesBlock(revisionNotes) {
   return `\n\nIMPORTANT — this page is being RE-PLANNED after a previous attempt failed quality review. Specifically fix these problems this time:\n${revisionNotes.map((n) => `- ${n}`).join('\n')}\n`;
 }
 
-function buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes, resourceMap, wordCountTarget }) {
+// Verified statistics (pageStats.js), researched BEFORE planning so the
+// outline decides where each one goes. Absent -> the prompt is unchanged.
+function hasStats(stats) {
+  return Array.isArray(stats) && stats.length > 0;
+}
+
+export function minStatsToPlace(stats) {
+  return hasStats(stats) ? Math.min(3, stats.length) : 0;
+}
+
+function formatStatsForPlanner(stats) {
+  if (!hasStats(stats)) return '';
+  const lines = stats.map((s) => `[${String(s.id).toUpperCase()}] ${s.value} — ${s.label}${s.publishedDate ? ` (${s.publishedDate})` : ''}`);
+  return `\n\nVerified statistics for this page (already checked against their sources; the ONLY statistics the page may use):\n${lines.join('\n')}\n`;
+}
+
+function statsRequirement(stats) {
+  if (!hasStats(stats)) return '';
+  return `\n14. Statistics plan: assign the verified statistics above to the outline entries where each one best supports the point, by listing their ids in that entry's "stats" array (for example "stats": ["S2"]). Place at least ${minStatsToPlace(stats)} different statistics across the outline (all of them if they genuinely fit), each id in exactly one entry, never the same id twice. For those entries, "dataOrExample" should point at the assigned statistic instead of asking for other data. Never ask for any other statistic: these are the only numbers the page may use.`;
+}
+
+// Keeps only real stat ids, each in the first outline entry that claims it.
+export function normalizeOutlineStats(blueprint, stats) {
+  if (!blueprint || !Array.isArray(blueprint.outline)) return blueprint;
+  const valid = new Set((hasStats(stats) ? stats : []).map((s) => String(s.id).toLowerCase()));
+  const placed = new Set();
+  for (const entry of blueprint.outline) {
+    const ids = Array.isArray(entry?.stats) ? entry.stats : [];
+    entry.stats = ids.map((id) => String(id).toLowerCase()).filter((id) => valid.has(id) && !placed.has(id) && placed.add(id));
+  }
+  return blueprint;
+}
+
+function buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes, resourceMap, wordCountTarget, stats }) {
   const { min: wcMin, max: wcMax } = wordCountTarget || DEFAULT_WORD_RANGE;
+  const outlineStatsField = hasStats(stats) ? ', "stats": ["S1", ...]' : '';
   return `You are a senior SEO/content strategist producing a detailed page BLUEPRINT — not the final written content — for one page in a company's programmatic SEO (PSEO) campaign. A later step will write the actual page content directly from this blueprint, so be specific and directive, not vague.
 ${formatRevisionNotesBlock(revisionNotes)}
 
@@ -91,7 +125,7 @@ Planner's GEO notes: ${entry?.geo_notes || 'None'}
 Planner's AEO notes: ${entry?.aeo_notes || 'None'}
 
 Company data:
-${companyData || 'None provided'}
+${companyData || 'None provided'}${formatStatsForPlanner(stats)}
 
 Existing pages on this site (for internal linking — link to these where relevant, plus always consider "/" the homepage):
 ${formatExistingPages(siteProfile?.existingPages)}
@@ -115,7 +149,7 @@ Your task: produce a page blueprint that satisfies ALL of the following requirem
 10. External citations: for every claim in the outline that needs outside support to be credible/citable (this is for GEO — being cited by AI answer engines), note what kind of source would back it (e.g. "industry report", "government statistics", "peer-reviewed study") — a source TYPE, never a fabricated specific URL, publication, or study.
 11. A metaDescription of AT MOST 160 characters (never longer — it will be truncated by search engines beyond that) that naturally includes the primary keyword exactly once (never stuffed or repeated) and accurately previews THIS specific page's actual content — never a generic description that could apply to any page on the site (metaTitle's own requirement is fully covered by requirement 1 above — it is the H1, not a separate SEO-only field).
 12. Use the competitor research above to find gaps or angles the current top-ranking pages are missing, so this page is built to beat them, not just match them — note that reasoning briefly in whichever outline entry's "purpose" it applies to.
-13. Resource CTA: compare this page's topic/keyword against the "Available resources" list above. If — and only if — one of those resources is GENUINELY relevant to this specific page's topic (not just loosely related to the company in general), set "resourceCta" to an object naming that exact resource: its "title" and "url" copied EXACTLY as they appear in the list above (never altered, never invented, never a URL not in that list), plus a short "relevanceReason" explaining the match. If no resource in the list is genuinely relevant to this page's topic, or the list says none are available, set "resourceCta" to null — do not force a weak match. This is separate from and in addition to the "cta" (requirement 8) — the Resource CTA is never a substitute for the company's own contact/offer CTA.
+13. Resource CTA: compare this page's topic/keyword against the "Available resources" list above. If — and only if — one of those resources is GENUINELY relevant to this specific page's topic (not just loosely related to the company in general), set "resourceCta" to an object naming that exact resource: its "title" and "url" copied EXACTLY as they appear in the list above (never altered, never invented, never a URL not in that list), plus a short "relevanceReason" explaining the match. If no resource in the list is genuinely relevant to this page's topic, or the list says none are available, set "resourceCta" to null — do not force a weak match. This is separate from and in addition to the "cta" (requirement 8) — the Resource CTA is never a substitute for the company's own contact/offer CTA.${statsRequirement(stats)}
 
 Style rule for every text field in this blueprint (answerFirst, metaTitle, metaDescription, cta.headline, cta.body, cta.prompt, resourceCta.relevanceReason, and every outline/faq string): do NOT use em-dashes (—) or en-dashes (–). Use commas, periods, colons, or parentheses instead. Write in a natural, human style.
 
@@ -130,7 +164,7 @@ Output STRICT JSON only — no prose before or after, no markdown code fences. T
   "secondaryKeywords": ["string", ...],
   "answerFirst": "string or empty — no longer rendered as separate content; leave empty",
   "outline": [
-    { "heading": "string", "level": "h2"|"h3", "purpose": "string", "keyPoints": ["string", ...], "dataOrExample": "string or null" }
+    { "heading": "string", "level": "h2"|"h3", "purpose": "string", "keyPoints": ["string", ...], "dataOrExample": "string or null"${outlineStatsField} }
   ],
   "faq": [
     { "question": "string", "answerGuidance": "string" }
@@ -208,13 +242,15 @@ function parseBlueprintJson(text) {
 // above (only the outline-sizing PROMPT reads `ceiling` at all indirectly
 // via min/max; the hard per-section budget enforcement itself lives in
 // contentWriter.js, not here).
-export async function planPage({ entry, companyData, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap, wordCountTarget }) {
+// `stats` (optional): verified statistics; the outline then assigns them to
+// sections via each entry's "stats" ids (see statsRequirement()).
+export async function planPage({ entry, companyData, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap, wordCountTarget, stats }) {
   console.log(
     `${LOG} starting — keyword="${entry?.keyword}"${revisionNotes?.length ? ` (revision, ${revisionNotes.length} note(s))` : ''}` +
       (wordCountTarget ? ` wordCountTarget=${wordCountTarget.min}-${wordCountTarget.max}` : '')
   );
 
-  const prompt = buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes, resourceMap, wordCountTarget });
+  const prompt = buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes, resourceMap, wordCountTarget, stats });
 
   // Streaming, not a non-streaming call — same confirmed-necessary reason as
   // plannerAgent.js: a non-streaming call hangs once the response is long
@@ -232,6 +268,11 @@ export async function planPage({ entry, companyData, siteProfile, competitorInsi
   }
 
   const blueprint = parseBlueprintJson(fullText);
+  if (hasStats(stats)) {
+    normalizeOutlineStats(blueprint, stats);
+    const placed = blueprint.outline?.flatMap((e) => e.stats) || [];
+    console.log(`${LOG} stats placed in outline: ${placed.length}/${stats.length} (${placed.join(' ') || 'none'}), wanted at least ${minStatsToPlace(stats)}`);
+  }
   console.log(
     `${LOG} blueprint parsed — outline=${Array.isArray(blueprint.outline) ? blueprint.outline.length : 'n/a'} ` +
       `faq=${Array.isArray(blueprint.faq) ? blueprint.faq.length : 'n/a'} ` +

@@ -23,6 +23,8 @@ import { removePageFromRepo } from './publishPage.js';
 import { removePageFromGithubTarget } from './publishers/githubTargetPublisher.js';
 import { deleteFromVpsTarget } from './publishers/vpsAdapter.js';
 import { deleteFromWordpressTarget } from './publishers/wordpressAdapter.js';
+import { collectPageStats, statsStep, statsToReuse } from './pageStats.js';
+import { buildChartSpecs } from './statCharts.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
 // server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
@@ -96,7 +98,10 @@ export function buildAiConfig(project) {
 // validation-gate loop reuses this SAME resolved value rather than
 // re-resolving it a second time, so a corrupted/edge-case stored value can
 // never be interpreted two different ways within one publish attempt.
-export async function getContentForEntry({ project, entry, regenerate, logTag, revisionNotes, shouldStop = () => isStopRequested(project.id), creditKey = null, chargeCredits = true }) {
+// `reuseStats` (optional): verified stats from an earlier attempt of this same
+// page (publishEntry()'s quality retry), used instead of searching again.
+// `undefined` = research normally; `null` = no stats; an array = use it.
+export async function getContentForEntry({ project, entry, regenerate, logTag, revisionNotes, shouldStop = () => isStopRequested(project.id), creditKey = null, chargeCredits = true, reuseStats }) {
   const aiConfig = buildAiConfig(project);
   const siteProfile = await readSiteProfile(project);
   const wordCountTarget = resolveWordCountTarget(effectiveWordCountTarget(entry, project));
@@ -186,8 +191,17 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     // which both planPage()/writePageContent() already treat as "no resources
     // available" (formatAvailableResources()/buildValidResourceUrlSet()
     // degrade gracefully), so this is a no-op for every pre-existing project.
-    const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap: project.resource_map, wordCountTarget });
-    const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig, shouldStop, resourceMap: project.resource_map, wordCountTarget });
+    // Stats research (pageStats.js, off unless PSEO_STATS_ENABLED=true) runs
+    // BEFORE planning so the outline can assign each verified stat to a
+    // section. It never throws, so it can't fail the page.
+    const stats = await statsStep({ reuseStats, collect: () => collectPageStats({ project, entry, aiConfig, competitorInsights: rawCompetitorInsights, logTag }) });
+    const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap: project.resource_map, wordCountTarget, stats });
+    const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig, shouldStop, resourceMap: project.resource_map, wordCountTarget, stats });
+    if (Array.isArray(stats)) {
+      content.stats = stats;
+      // Chart SPECS only (which stats, where) — drawn from content.stats at publish time.
+      content.charts = buildChartSpecs({ stats, sections: content.sections });
+    }
 
     // "References & industry sources": only allowlisted neutral sources from
     // real search results, saved with the content so re-render/re-publish
@@ -797,6 +811,9 @@ export async function publishEntry({ project, entry, regenerate, logTag, feedbac
       // The automatic quality-check rewrite is not charged again.
       chargeCredits: attemptNum === 1,
       creditKey,
+      // ...and reuses attempt 1's stats: never a second web search for the
+      // same page (`null` when attempt 1 had none).
+      reuseStats: statsToReuse(attemptNum, content),
     }));
 
     try {

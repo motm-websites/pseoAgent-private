@@ -415,6 +415,46 @@ function formatRevisionNotesBlock(revisionNotes) {
   return `\nIMPORTANT — this page is being REVISED after a previous attempt failed quality review. Specifically fix these problems this time:\n${revisionNotes.map((n) => `- ${n}`).join('\n')}\n`;
 }
 
+// Verified statistics (pageStats.js: searched, then checked on the source
+// page). When present they are the ONLY statistics a prompt may use, each
+// marked [S1]..[Sn] for the renderers to link; when absent every prompt keeps
+// its original [STAT: ...] placeholder rule unchanged.
+// `usedIds`: stats an earlier part of the page already cited, so each one
+// appears at most once per page.
+function formatStatsBlock(stats, usedIds = []) {
+  if (!Array.isArray(stats) || !stats.length) return '';
+  const used = new Set(usedIds.map((id) => String(id).toLowerCase()));
+  const lines = stats.map(
+    (s) =>
+      `[${String(s.id).toUpperCase()}] ${s.value} — ${s.label}${s.publishedDate ? ` (${s.publishedDate})` : ''}${used.has(String(s.id).toLowerCase()) ? ' — ALREADY USED earlier on the page, do not use again' : ''}\n    Source sentence: "${s.sentence}"`
+  );
+  return `\nVerified statistics (checked against their sources; the ONLY statistics this page may use):\n${lines.join('\n')}\n`;
+}
+
+// The stats the planner assigned to this outline entry (pagePlanner.js
+// normalizeOutlineStats()) — mandatory for this section, not optional.
+function formatPlannedStats(section, stats) {
+  const byId = new Map((Array.isArray(stats) ? stats : []).map((s) => [String(s.id).toLowerCase(), s]));
+  const planned = (Array.isArray(section?.stats) ? section.stats : []).map((id) => byId.get(String(id).toLowerCase())).filter(Boolean);
+  if (!planned.length) return '';
+  return `\n- Planned statistics for THIS section (you MUST use each one here, exactly as given, followed by its marker): ${planned.map((s) => `[${String(s.id).toUpperCase()}] ${s.value} — ${s.label}`).join('; ')}`;
+}
+
+// Every [S1]..[Sn] marker in a piece of written HTML, as lowercase ids.
+function statIdsIn(html) {
+  return [...String(html || '').matchAll(/\[S(\d{1,2})\]/gi)].map((m) => `s${Number(m[1])}`);
+}
+
+const STATS_RULE =
+  'Statistics: where one of the verified statistics listed above supports a point in this part of the page, use it. They were checked against their sources, so they take priority over any guidance above that says to avoid statistics or to describe data in general terms. Use each statistic at most once on the whole page (skip any marked ALREADY USED). Write each number exactly as given (same figure, same unit) and put its marker, e.g. [S1], immediately after the sentence that uses it. Never use any other number, percentage, amount or count as a statistic (no estimates, no example or illustrative figures) unless it comes from the company data above. If none of the verified statistics fits, write this part without numbers.';
+
+function statsRule(stats, fallback) {
+  return Array.isArray(stats) && stats.length ? STATS_RULE : fallback;
+}
+
+const TABLE_RULE =
+  'If you introduce a table, scorecard, or similar structured schema, every number in it must be one of the verified statistics above (with its [Sn] marker); if there are none, the table must contain no numbers at all (text only). Never output just a header row or column schema with no populated rows — if you cannot fill it, write the equivalent information as prose or a bulleted list instead and skip the table entirely.';
+
 // Banned generic-opener phrasing — the exact "throat-clearing before the
 // answer" tells that make a paragraph read as an introduction to the page
 // rather than a direct GEO/AEO answer to it. Checked (case-insensitively,
@@ -468,7 +508,7 @@ Output ONLY the HTML.`;
 // action phrase itself: the real CTA (with its real button) already
 // follows immediately after, so this only needs to be the summarizing
 // bridge into it, never a second, duplicate call-to-action.
-function buildConclusionPrompt({ blueprint, companyData, revisionNotes }) {
+function buildConclusionPrompt({ blueprint, companyData, revisionNotes, stats, usedStatIds }) {
   return `You are writing the CONCLUSION section for the end of a web page's article body — the final piece of reading content before the page's dedicated call-to-action section, which is generated separately and rendered immediately after your text.
 ${formatRevisionNotesBlock(revisionNotes)}
 
@@ -477,7 +517,7 @@ Page type: ${blueprint?.pageType || 'Not specified'}
 
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
-
+${formatStatsBlock(stats, usedStatIds)}${stats?.length ? `${STATS_RULE}\n` : ''}
 The company's actual offer, for context only (do not restate this as a button or a CTA line yourself — it informs what kind of help you can naturally reference):
 ${blueprint?.cta?.body || blueprint?.cta?.headline || 'Not specified'}
 
@@ -498,7 +538,7 @@ ${NO_EM_DASH_INSTRUCTION}
 Output ONLY the HTML.`;
 }
 
-function buildSectionPrompt({ section, blueprint, companyData, internalLinks, priorSummary, wordBudget, targetRange, revisionNotes }) {
+function buildSectionPrompt({ section, blueprint, companyData, internalLinks, priorSummary, wordBudget, targetRange, revisionNotes, stats, usedStatIds }) {
   const keyPointsBlock =
     Array.isArray(section?.keyPoints) && section.keyPoints.length
       ? section.keyPoints.map((k) => `- ${k}`).join('\n')
@@ -519,7 +559,7 @@ Page context:
 
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
-
+${formatStatsBlock(stats, usedStatIds)}
 Sections already written before this one — do not repeat their content, build on them, and keep the page flowing coherently as one piece:
 ${priorSummary || 'This is the first section after the answer-first opening.'}
 
@@ -528,7 +568,7 @@ This section to write:
 - Purpose: ${section?.purpose || 'Not specified'}
 - Key points to cover:
 ${keyPointsBlock}
-- Data/example requirement: ${section?.dataOrExample || 'None specified for this section.'}
+- Data/example requirement: ${section?.dataOrExample || 'None specified for this section.'}${formatPlannedStats(section, stats)}
 
 Available internal links (use naturally within this section's prose ONLY if genuinely relevant here, as <a href="toPath">anchor text</a> — never invent a path not in this list):
 ${internalLinksBlock}
@@ -536,9 +576,9 @@ ${internalLinksBlock}
 Rules:
 - Keep paragraphs short (2-4 sentences). Use bullet/numbered lists where the key points above are naturally list-like.
 - Weave in the primary/secondary keywords naturally — never keyword-stuff.
-- If the data/example requirement calls for a statistic, NEVER invent a specific number, percentage, or source URL/citation. Use neutral attributive phrasing (e.g. "according to industry research," "studies of B2B buyers suggest") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic/data point is needed here>] — a later step will source and replace it. Do not fabricate a precise figure under any circumstances.
+- ${statsRule(stats, 'If the data/example requirement calls for a statistic, NEVER invent a specific number, percentage, or source URL/citation. Use neutral attributive phrasing (e.g. "according to industry research," "studies of B2B buyers suggest") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic/data point is needed here>] — a later step will source and replace it. Do not fabricate a precise figure under any circumstances.')}
 - If the data/example requirement calls for a real example or case study and the company data above doesn't supply one, describe the KIND of example that belongs here rather than inventing a specific fabricated client, project, or result.
-- If you introduce a table, scorecard, or similar structured schema (e.g. "Area | Target | Actual | Evidence"), you MUST populate it with 5-8 real, useful illustrative rows, clearly marked as illustrative/example values (never claimed as this specific reader's real data). Never output just a header row or column schema with no populated rows — if you cannot fill it with useful illustrative data, write the equivalent information as prose or a bulleted list instead and skip the table entirely.
+- ${TABLE_RULE}
 - Write ONLY reader-facing content. NEVER include internal editorial, production, or review instructions in the output — for example, never write anything resembling "before publication, require review by...", "provide this framework as a downloadable checklist", "from the content team", or "the writer/editor should...". If the guidance above mentions a review step, a downloadable asset, or an internal process, either turn it into genuine reader-facing prose (e.g. a real CTA offering to request a resource) or omit it entirely — never restate an internal instruction as if it were content.
 - Do not claim the reader can download a checklist, guide, or resource from this page. No download mechanism exists here — if you want to reference an additional resource, phrase it as something the reader can ASK FOR or REQUEST (tying it to the page's own contact/CTA path), never "download."
 - ${NO_EM_DASH_INSTRUCTION}
@@ -554,18 +594,18 @@ Rules:
 // text has no array-level JSON to break in the first place, and matches the
 // same reliable pattern already used for section bodies and the
 // answer-first block (stripCodeFence(), no JSON.parse at all).
-function buildFaqAnswerPrompt({ faqItem, blueprint, companyData, internalLinks, revisionNotes }) {
+function buildFaqAnswerPrompt({ faqItem, blueprint, companyData, internalLinks, revisionNotes, stats, usedStatIds }) {
   const internalLinksBlock = formatInternalLinksBlock(internalLinks);
   return `You are writing the answer to ONE frequently-asked question for a web page about "${blueprint?.primaryKeyword || blueprint?.metaTitle || 'this topic'}".
 ${formatRevisionNotesBlock(revisionNotes)}
 
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
-
+${formatStatsBlock(stats, usedStatIds)}
 Question: ${faqItem?.question}
 Guidance: ${faqItem?.answerGuidance || 'Answer directly and concisely.'}
 
-Write a concise, 2-3 sentence answer as semantic HTML (a single <p>, or a short <ul> if genuinely list-like) — snippet/voice-answer friendly, answering the question directly in the first sentence. Never invent a specific statistic/figure/source URL — use neutral attributive phrasing and an inline [STAT: <what's needed>] marker if a stat is genuinely needed (same rule as the rest of the page).
+Write a concise, 2-3 sentence answer as semantic HTML (a single <p>, or a short <ul> if genuinely list-like) — snippet/voice-answer friendly, answering the question directly in the first sentence. ${statsRule(stats, "Never invent a specific statistic/figure/source URL — use neutral attributive phrasing and an inline [STAT: <what's needed>] marker if a stat is genuinely needed (same rule as the rest of the page).")}
 
 Available internal links (use naturally ONLY if genuinely relevant to this specific answer, as <a href="toPath">anchor text</a> — always a real, "/"-prefixed route path from this list, NEVER a page anchor like "#contact" and never an invented path):
 ${internalLinksBlock}
@@ -669,7 +709,8 @@ function throwIfStopped(shouldStop) {
 // resolveWordCountTarget(), called once by getContentForEntry()), or
 // omitted/null for the original pageType-based default. See
 // resolveEffectiveRange() above for exactly how the two combine.
-export async function writePageContent({ blueprint, companyData, siteProfile, revisionNotes, aiConfig, shouldStop = () => false, resourceMap, wordCountTarget }) {
+// `stats` (optional): verified statistics from pageStats.js — see formatStatsBlock().
+export async function writePageContent({ blueprint, companyData, siteProfile, revisionNotes, aiConfig, shouldStop = () => false, resourceMap, wordCountTarget, stats }) {
   console.log(
     `${LOG} starting — pageType="${blueprint?.pageType}" primaryKeyword="${blueprint?.primaryKeyword}"${revisionNotes?.length ? ` (revision, ${revisionNotes.length} note(s))` : ''}`
   );
@@ -705,6 +746,8 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
   // before it, rather than every section getting the same fixed number
   // regardless of how earlier sections actually turned out.
   let wordsUsedSoFar = countWords(answerFirst);
+  // Verified stats already cited by an earlier piece, so later prompts don't repeat them.
+  const usedStatIds = new Set();
 
   // Fail fast when the AI provider is down: one failed piece still degrades
   // gracefully (placeholder / dropped FAQ), but MAX_CONSECUTIVE_FAILURES in a
@@ -751,6 +794,8 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
           wordBudget,
           targetRange,
           revisionNotes,
+          stats,
+          usedStatIds: [...usedStatIds],
         }),
         aiConfig,
         'content-writing'
@@ -768,6 +813,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
     noteOutcome(attempt.error, `section "${section?.heading}"`);
 
     sections.push({ heading: section?.heading, level: section?.level, bodyHtml });
+    for (const id of statIdsIn(bodyHtml)) usedStatIds.add(id);
     priorSummaryLines.push(`- ${section?.heading} (${section?.level}): ${section?.purpose || 'no purpose specified'}`);
     wordsUsedSoFar += countWords(bodyHtml);
   }
@@ -794,7 +840,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
       console.log(`${LOG} writing FAQ answer ${i + 1}/${faqItems.length}: "${faqItem?.question}" (budget ~${faqWordBudget} words)`);
       const attempt = await callWithRetry(`FAQ answer "${faqItem?.question}"`, () =>
         streamClaudeText(
-          buildFaqAnswerPrompt({ faqItem, blueprint, companyData, internalLinks, revisionNotes, wordBudget: faqWordBudget }),
+          buildFaqAnswerPrompt({ faqItem, blueprint, companyData, internalLinks, revisionNotes, wordBudget: faqWordBudget, stats, usedStatIds: [...usedStatIds] }),
           aiConfig,
           'faq-generation'
         )
@@ -811,6 +857,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
       }
       const answerHtml = stripEmDashes(stripCodeFence(attempt.text));
       faq.push({ question: faqItem?.question, answerHtml });
+      for (const id of statIdsIn(answerHtml)) usedStatIds.add(id);
       wordsUsedSoFar += countWords(answerHtml);
     }
     console.log(`${LOG} FAQ section done — ${faq.length}/${faqItems.length} answers generated — total words used so far=${wordsUsedSoFar}`);
@@ -829,7 +876,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
   throwIfStopped(shouldStop);
   console.log(`${LOG} writing conclusion (budget ~${CONCLUSION_WORD_BUDGET} words)`);
   const conclusionAttempt = await callWithRetry('conclusion', () =>
-    streamClaudeText(buildConclusionPrompt({ blueprint, companyData, revisionNotes }), aiConfig, 'conclusion-generation')
+    streamClaudeText(buildConclusionPrompt({ blueprint, companyData, revisionNotes, stats, usedStatIds: [...usedStatIds] }), aiConfig, 'conclusion-generation')
   );
   const conclusionBodyHtml = conclusionAttempt.error
     ? `<p><em>[Content generation failed for the conclusion: ${conclusionAttempt.error} — please regenerate.]</em></p>`
@@ -883,7 +930,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
   return result;
 }
 
-function buildRegenerateSectionPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }) {
+function buildRegenerateSectionPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock, stats }) {
   return `You are revising ONE existing section of an already-written web page, per the user's instruction below. Output ONLY the section's revised inner HTML — no <h1>/<h2>/<h3> heading tag (the heading is rendered separately and is not changing), no <html>/<body>, no markdown code fences. Semantic HTML only: <p>, <ul>/<ol>/<li>, <strong>, <em>, <a>.
 
 Page context:
@@ -893,7 +940,7 @@ Page context:
 
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
-
+${formatStatsBlock(stats)}
 This section's heading (unchanged — for context only, do not repeat it in your output): "${existing?.heading || ''}"
 
 Existing content of this section:
@@ -908,17 +955,18 @@ ${internalLinksBlock}
 Rules:
 - Treat the user's instruction as the primary goal of this revision — follow it directly.
 - Keep the same voice/tone as the rest of the page; don't restart the topic from scratch unless the instruction asks for that.
-- NEVER invent a specific statistic, percentage, or source/citation — use neutral attributive phrasing (e.g. "according to industry research") plus a literal inline [STAT: <describe precisely what's needed>] marker if a real stat is genuinely needed.
+- ${statsRule(stats, 'NEVER invent a specific statistic, percentage, or source/citation — use neutral attributive phrasing (e.g. "according to industry research") plus a literal inline [STAT: <describe precisely what\'s needed>] marker if a real stat is genuinely needed.')} Keep any existing [Sn] markers next to the numbers they belong to.
+- ${TABLE_RULE}
 - ${NO_EM_DASH_INSTRUCTION}
 - Output ONLY the revised inner HTML — no prose commentary, no code fences, no heading tag.`;
 }
 
-function buildRegenerateAnswerFirstPrompt({ existing, instruction, blueprint, companyData }) {
+function buildRegenerateAnswerFirstPrompt({ existing, instruction, blueprint, companyData, stats }) {
   return `You are revising the opening paragraph (the page's normal first body paragraph, a direct GEO/AEO answer to the H1 "${blueprint?.metaTitle || blueprint?.primaryKeyword || 'Not specified'}") of an already-written web page, per the user's instruction below. This is NOT a separate lead/standfirst block — it's the first paragraph of the article body itself.
 
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
-
+${formatStatsBlock(stats)}
 Existing opening paragraph:
 ${existing?.html || '(empty)'}
 
@@ -928,17 +976,17 @@ ${instruction}
 Rules:
 - Keep answering the H1 question directly and concisely (roughly ${ANSWER_FIRST_WORD_BUDGET} words, up to 80, unless the instruction explicitly asks for more length). Do not begin with generic introductory language (${GENERIC_OPENER_EXAMPLES.map((e) => `"${e}"`).join(', ')}, or similar) — start with the answer itself.
 - Treat the user's instruction as the primary goal — follow it directly.
-- NEVER invent a specific statistic/source — use neutral attributive phrasing plus an inline [STAT: <what's needed>] marker if a real stat is genuinely needed.
+- ${statsRule(stats, "NEVER invent a specific statistic/source — use neutral attributive phrasing plus an inline [STAT: <what's needed>] marker if a real stat is genuinely needed.")}
 - ${NO_EM_DASH_INSTRUCTION}
 - Output as semantic HTML: one or two <p> tags. No heading tag, no <html>/<body>, no markdown code fences, no commentary before/after. Output ONLY the HTML.`;
 }
 
-function buildRegenerateFaqPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }) {
+function buildRegenerateFaqPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock, stats }) {
   return `You are revising the answer to an existing FAQ question on a web page about "${blueprint?.primaryKeyword || blueprint?.metaTitle || 'this topic'}", per the user's instruction below.
 
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
-
+${formatStatsBlock(stats)}
 Question (unchanged): ${existing?.question || ''}
 
 Existing answer:
@@ -953,7 +1001,7 @@ ${internalLinksBlock}
 Rules:
 - Treat the user's instruction as the primary goal — follow it directly.
 - Keep it concise and snippet/voice-answer friendly, answering the question directly in the first sentence, unless the instruction explicitly asks for more depth.
-- NEVER invent a specific statistic/source — use neutral attributive phrasing plus an inline [STAT: <what's needed>] marker if a real stat is genuinely needed.
+- ${statsRule(stats, "NEVER invent a specific statistic/source — use neutral attributive phrasing plus an inline [STAT: <what's needed>] marker if a real stat is genuinely needed.")}
 - ${NO_EM_DASH_INSTRUCTION}
 - Output ONLY the revised answer HTML (a <p>, or a short <ul> if genuinely list-like) — no commentary, no code fences, no restating the question.`;
 }
@@ -1021,7 +1069,9 @@ function parseCtaResponse(text, existing) {
 // project's persisted ai_provider/ai_model, threaded down from
 // pseoRoutes.js's POST /regenerate-section. Omitting it falls back to
 // aiProvider.js's own env-based default.
-export async function regeneratePiece({ pieceType, existing, instruction, blueprint, companyData, siteProfile, aiConfig }) {
+// `stats` (optional): the page's saved content.stats, so a rewrite keeps to
+// the same verified numbers.
+export async function regeneratePiece({ pieceType, existing, instruction, blueprint, companyData, siteProfile, aiConfig, stats }) {
   console.log(`${LOG} regenerating piece — type=${pieceType}`);
 
   const validPaths = buildValidPathSet(siteProfile);
@@ -1030,7 +1080,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
 
   if (pieceType === 'answerFirst') {
     const attempt = await callWithRetry('answer-first regeneration', () =>
-      streamClaudeText(buildRegenerateAnswerFirstPrompt({ existing, instruction, blueprint, companyData }), aiConfig, 'answer-first-regeneration')
+      streamClaudeText(buildRegenerateAnswerFirstPrompt({ existing, instruction, blueprint, companyData, stats }), aiConfig, 'answer-first-regeneration')
     );
     if (attempt.error) throw new Error(attempt.error);
     return { html: stripEmDashes(stripCodeFence(attempt.text)) };
@@ -1047,7 +1097,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
 
   if (pieceType === 'faq') {
     const attempt = await callWithRetry('FAQ answer regeneration', () =>
-      streamClaudeText(buildRegenerateFaqPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }), aiConfig, 'faq-regeneration')
+      streamClaudeText(buildRegenerateFaqPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock, stats }), aiConfig, 'faq-regeneration')
     );
     if (attempt.error) throw new Error(attempt.error);
     return { answerHtml: stripEmDashes(stripCodeFence(attempt.text)) };
@@ -1055,7 +1105,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
 
   if (pieceType === 'section') {
     const attempt = await callWithRetry('section regeneration', () =>
-      streamClaudeText(buildRegenerateSectionPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }), aiConfig, 'section-regeneration')
+      streamClaudeText(buildRegenerateSectionPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock, stats }), aiConfig, 'section-regeneration')
     );
     if (attempt.error) throw new Error(attempt.error);
     return { bodyHtml: stripEmDashes(stripCodeFence(attempt.text)) };

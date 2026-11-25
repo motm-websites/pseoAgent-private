@@ -78,7 +78,7 @@ export function validateProviderModel(provider, model) {
   return { valid: true };
 }
 
-function defaultModelFor(provider) {
+export function defaultModelFor(provider) {
   if (provider === 'openai') return process.env.OPENAI_MODEL || 'gpt-5.6-terra';
   return process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-6';
 }

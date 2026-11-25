@@ -30,6 +30,7 @@
 import { sanitizeCapturedHtml } from './websiteSnapshot.js';
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
+import { applyStatCitations, stripStatRefs, renderDataSourcesHtml } from './statCitations.js';
 import { isDefaultPresentation, hasSidebar, makeHeadingIdFactory, buildTocNavHtml, buildSidebarHtml, buildCtaCardHtml, buildFloatingCtaHtml, wrapWithSidebar, buildLayoutCss } from './pageLayout.js';
 
 function escapeHtml(value) {
@@ -195,7 +196,7 @@ function renderFaqJsonLd(faq) {
     mainEntity: faq.map((f) => ({
       '@type': 'Question',
       name: f.question,
-      acceptedAnswer: { '@type': 'Answer', text: stripTags(f.answerHtml) },
+      acceptedAnswer: { '@type': 'Answer', text: stripTags(stripStatRefs(f.answerHtml)) },
     })),
   };
   // Escape "<" the same way renderPage.js's safeJsonLd() does, so a literal
@@ -348,7 +349,7 @@ function buildStaticArticleCss(scope, { accent, text, headingFont }) {
   ${scope} h2 { font-size: clamp(1.4rem, 3vw, 1.75rem); font-weight: 700; line-height: 1.25; margin: 3rem 0 1.25rem; padding-bottom: 0.6rem; border-bottom: 1px solid #e2e8f0;${headingFont ? ` font-family: ${headingFont};` : ''} color: ${textColor}; }
   ${scope} h3 { font-size: clamp(1.1rem, 2vw, 1.3rem); font-weight: 600; line-height: 1.35; margin: 2.25rem 0 0.75rem;${headingFont ? ` font-family: ${headingFont};` : ''} color: ${textColor}; }
   ${scope} h4 { font-size: 1.05rem; font-weight: 600; line-height: 1.4; margin: 1.75rem 0 0.5rem; color: ${textColor}; }
-  ${scope} .pseo-faq h2, ${scope} .pseo-references h2 { margin-top: 3rem; }
+  ${scope} .pseo-faq h2, ${scope} .pseo-references h2, ${scope} .pseo-data-sources h2 { margin-top: 3rem; }
   ${scope} .pseo-cta h2 { margin-top: 0; padding-bottom: 0; border-bottom: none; }
   ${linkSel} { color: ${accent}; text-decoration: underline; text-underline-offset: 2px; }
   ${linkSel}:hover { opacity: 0.85; }
@@ -402,6 +403,9 @@ function applyBodyFontSize(html) {
 // Then the body carries the page's one H1 itself — the same text as the
 // post title. Omitted (every other caller/site) → output unchanged.
 export function renderContentBodyHtml(content = {}, { h1Title = null } = {}) {
+  // [Sn] -> source links; charts as HTML/CSS bars (WordPress may strip <svg>).
+  // No-op without content.stats.
+  content = applyStatCitations(content, { chartMode: 'html' });
   const h1Html = h1Title ? `<h1 class="pseo-title">${escapeHtml(h1Title)}</h1>` : '';
   // Never rendered — removed per explicit client direction: no free-standing
   // paragraph between the H1 (the WordPress post title) and the first H2
@@ -423,6 +427,7 @@ export function renderContentBodyHtml(content = {}, { h1Title = null } = {}) {
     renderFaqHtml(content.faq),
     buildConclusionHtml(content.conclusion),
     renderReferencesHtml(content.references),
+    renderDataSourcesHtml(content.stats),
     buildResourceCtaHtml(content.resourceCta),
     buildCtaHtml(content.cta),
   ]
@@ -469,6 +474,7 @@ function renderWordpressPresentation(content, presentation, h1Html = '') {
     renderFaqHtml(content.faq),
     buildConclusionHtml(content.conclusion),
     renderReferencesHtml(content.references),
+    renderDataSourcesHtml(content.stats),
     buildResourceCtaHtml(content.resourceCta),
     endCta,
   ]
@@ -622,6 +628,7 @@ function toRgbaTint(color, alpha) {
 // canonical tag is emitted at all — same "never invent" discipline as
 // accentColor/designTokens elsewhere in this file.
 export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, siteProfile = null, canonicalUrl = null }) {
+  content = applyStatCitations(content); // [Sn] -> source links; no-op without content.stats
   // `title` (the <title> tag / meta title / JSON-LD headline) can stay
   // AI-written/SEO-optimized — that's a legitimate separate concern. The H1
   // is a DIFFERENT value: it must reliably be the primary keyword/topic
@@ -671,7 +678,7 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
   // chrome-wrapped branch and the fallback-generic branch both reuse this
   // one value, same as ctaHtml/conclusionHtml above).
   let resourceCtaHtml = buildResourceCtaHtml(content.resourceCta);
-  let referencesHtml = renderReferencesHtml(content.references);
+  let referencesHtml = [renderReferencesHtml(content.references), renderDataSourcesHtml(content.stats)].filter(Boolean).join('\n');
   let faqHtml = renderFaqHtml(content.faq);
 
   // Content preferences (TOC / CTA placement) — content.presentation is

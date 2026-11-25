@@ -9,6 +9,7 @@ import { analyzeContentGaps } from './contentGapAnalysis.js';
 import { makeProjectId } from '../lib/slug.js';
 import { planPage } from './pagePlanner.js';
 import { regeneratePiece } from './contentWriter.js';
+import { refreshChartSpecs } from './statCharts.js';
 import { intakeWebsiteUrl } from './websiteUrlIntake.js';
 import { readWebsiteSnapshot } from './websiteSnapshot.js';
 import { extractResourcesFromSnapshot } from './resourceExtraction.js';
@@ -1720,6 +1721,7 @@ router.post('/regenerate-section', async (req, res) => {
           companyData,
           siteProfile,
           aiConfig: buildAiConfig(project),
+          stats: content?.stats,
         }),
     });
 
@@ -1731,6 +1733,9 @@ router.post('/regenerate-section', async (req, res) => {
     } else if (parsed.pieceType === 'section') {
       updatedContent.sections = [...content.sections];
       updatedContent.sections[parsed.index] = { ...updatedContent.sections[parsed.index], ...result };
+      // The rewrite may have moved or dropped stat citations: rebuild the chart
+      // specs from the stats still cited (no-op for pages without stats).
+      Object.assign(updatedContent, refreshChartSpecs(updatedContent));
     } else {
       updatedContent.faq = [...content.faq];
       updatedContent.faq[parsed.index] = { ...updatedContent.faq[parsed.index], ...result };

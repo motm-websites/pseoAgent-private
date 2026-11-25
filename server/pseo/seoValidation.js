@@ -29,6 +29,8 @@
 // researchCompetitors(), analyzeContentGaps()).
 // ============================================================================
 
+import { numbersIn } from '../lib/statsVerify.js';
+
 const LOG = '[pseo:seo-validation]';
 
 // The ONE place this threshold is defined — every pass/fail decision below
@@ -579,9 +581,14 @@ const CLAIM_PATTERNS = [
   // No trailing \b after "%" — "%" is a non-word char, so a boundary can
   // never exist between it and a following space/non-word char, which
   // silently made this pattern never match anything (confirmed by a test
-  // failure, not caught by inspection alone).
-  /\b\d{1,3}%/g,
+  // failure, not caught by inspection alone). Decimals are part of the
+  // claim ("30.1%", not just "1%").
+  /(?<![\d.])\d{1,3}(?:\.\d+)?\s?%/g,
   /\$[\d,]+(?:\.\d+)?\s*(?:k|m|million|billion)?\b/gi,
+  // Indian currency and units: "₹1.2 lakh crore", "Rs. 6.14 lakh crore",
+  // "INR 500 crore", "1028.61 million".
+  /(?:₹|\brs\.?|\binr)\s?[\d,]+(?:\.\d+)?(?:\s*(?:lakh|crore|million|billion|thousand|mn|bn|cr)\b)*/gi,
+  /(?<![\d.,])\d[\d,]*(?:\.\d+)?\s*(?:lakh|crore|million|billion)\b/gi,
   /\bsince\s+(?:19|20)\d{2}\b/gi,
   /\b\d+\+?\s*years?\b/gi,
   /\b[\d,]{2,}\+?\s*(?:clients?|customers?|projects?|employees?|locations?|awards?|countries?)\b/gi,
@@ -641,9 +648,20 @@ function validateFactual({ content, companyDataText, knowledgeBase }) {
     { field: 'answerFirst', text: stripHtml(content.answerFirst) },
     ...sections.map((s, i) => ({ field: `sections[${i}] "${s?.heading || ''}"`, text: stripHtml(s?.bodyHtml) })),
     ...faq.map((f, i) => ({ field: `faq[${i}] "${f?.question || ''}"`, text: stripHtml(f?.answerHtml) })),
+    { field: 'conclusion', text: stripHtml(content.conclusion?.bodyHtml) },
   ];
 
-  if (!companyDataText || !String(companyDataText).trim()) {
+  // Pages generated with stats research (content.stats is an array, even an
+  // empty one) are strict: every number must be backed by the company data
+  // or a verified stat, and any unsupported number fails the page outright.
+  const strict = Array.isArray(content.stats);
+  const statNumbers = new Set((strict ? content.stats : []).flatMap((s) => numbersIn(s?.value)));
+  const backedByStat = (claim) => {
+    const nums = numbersIn(claim);
+    return nums.length > 0 && nums.every((n) => statNumbers.has(n));
+  };
+
+  if (!strict && (!companyDataText || !String(companyDataText).trim())) {
     return {
       score: 100,
       issues: [],
@@ -653,7 +671,7 @@ function validateFactual({ content, companyDataText, knowledgeBase }) {
     };
   }
 
-  const corpus = String(companyDataText).toLowerCase();
+  const corpus = String(companyDataText || '').toLowerCase();
   const unsupportedClaims = [];
   let checked = 0;
 
@@ -667,7 +685,7 @@ function validateFactual({ content, companyDataText, knowledgeBase }) {
     for (const claim of extractClaims(text)) {
       if (checked >= MAX_CLAIMS_CHECKED) break;
       checked++;
-      if (!corpus.includes(claim.toLowerCase())) {
+      if (!(corpus && corpus.includes(claim.toLowerCase())) && !backedByStat(claim)) {
         const idx = text.toLowerCase().indexOf(claim.toLowerCase());
         const context = idx >= 0 ? text.slice(Math.max(0, idx - 30), idx + claim.length + 30).trim() : text.slice(0, 80);
         unsupportedClaims.push({ claim, field, context, type: 'numeric' });
@@ -701,13 +719,21 @@ function validateFactual({ content, companyDataText, knowledgeBase }) {
     }
   }
 
-  const penalties = unsupportedClaims.map((c) => ({
-    message: `unsupported ${c.type === 'numeric' ? '' : `${c.type} `}claim "${c.claim}" in ${c.field} — not found in company data/Knowledge Base`,
-    penalty: c.type === 'phone' || c.type === 'email' ? 25 : 15,
-    recommendation: `Remove or correct "${c.claim}" — it doesn't appear in the company's own data.`,
-  }));
-  const { score, issues, recommendations } = scoreFromPenalties(penalties);
-  return { score, issues, unsupportedClaims, warning: null, recommendations };
+  const penalties = unsupportedClaims.map((c) => {
+    const unsourcedNumber = strict && c.type === 'numeric';
+    return {
+      message: unsourcedNumber
+        ? `unsupported number "${c.claim}" in ${c.field} — not in the company data or the page's verified statistics`
+        : `unsupported ${c.type === 'numeric' ? '' : `${c.type} `}claim "${c.claim}" in ${c.field} — not found in company data/Knowledge Base`,
+      penalty: c.type === 'phone' || c.type === 'email' ? 25 : 15,
+      recommendation: unsourcedNumber
+        ? `Remove "${c.claim}" or replace it with one of the verified statistics, exactly as given, with its [Sn] marker.`
+        : `Remove or correct "${c.claim}" — it doesn't appear in the company's own data.`,
+      isHardRequirement: unsourcedNumber,
+    };
+  });
+  const { score, issues, recommendations, hardFailures } = scoreFromPenalties(penalties);
+  return { score, issues, unsupportedClaims, warning: null, recommendations, hardFailures };
 }
 
 // ---- Duplicate check ----
@@ -910,6 +936,7 @@ export function validatePage({
     // reliably enforce this on its own.
     errors.push(...(seoResult.hardFailures || []));
     errors.push(...(qualityResult.hardFailures || [])); // failed-section placeholders
+    errors.push(...(factualResult.hardFailures || [])); // unsupported numbers when stats are on
 
     const quality = { score: qualityResult.score, passed: qualityResult.score >= threshold, issues: qualityResult.issues };
     const seo = { score: seoResult.score, passed: seoResult.score >= threshold, issues: seoResult.issues };

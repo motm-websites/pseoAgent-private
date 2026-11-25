@@ -10,6 +10,7 @@
 
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
+import { applyStatCitations, stripStatRefs, renderDataSourcesHtml } from './statCitations.js';
 import { isDefaultPresentation, hasSidebar, buildTocNavHtml, buildSidebarHtml, buildCtaCardHtml, buildFloatingCtaHtml, buildLayoutCss } from './pageLayout.js';
 import { toTitleCase } from './staticPageRenderer.js';
 
@@ -182,7 +183,7 @@ function buildJsonLd({ content, companyName }) {
       mainEntity: faq.map((f) => ({
         '@type': 'Question',
         name: f.question,
-        acceptedAnswer: { '@type': 'Answer', text: stripStatMarkers(f.answerHtml).replace(/<[^>]+>/g, '').trim() },
+        acceptedAnswer: { '@type': 'Answer', text: stripStatRefs(stripStatMarkers(f.answerHtml)).replace(/<[^>]+>/g, '').trim() },
       })),
     });
   }
@@ -303,6 +304,10 @@ function buildBody({ content, entry, siteProfile }) {
     lines.push(`</section>`);
   }
 
+  // "Data sources" for verified stats (statCitations.js), right after references.
+  const dataSourcesHtml = renderDataSourcesHtml(content?.stats);
+  if (dataSourcesHtml) lines.push(`<div dangerouslySetInnerHTML={{ __html: ${j(dataSourcesHtml)} }} />`);
+
   // Resource CTA — fixed sentence, same as the React/static renderers.
   const resourceCta = content?.resourceCta;
   if (resourceCta && typeof resourceCta.title === 'string' && resourceCta.title.trim() && isSafeHref(resourceCta.url)) {
@@ -411,6 +416,7 @@ export function resolveNextjsDesign(siteProfile) {
 
 // Returns { componentName, filePath, routePath, code, design }.
 export function generateNextjsPage({ layout, slug, content, entry, companyName, canonicalUrl, siteProfile }) {
+  content = applyStatCitations(content); // [Sn] -> source links; no-op without content.stats
   const design = resolveNextjsDesign(siteProfile);
   const componentName = slugToComponentName(slug);
   const { filePath, routePath } = getNextjsPagePaths(layout, slug);

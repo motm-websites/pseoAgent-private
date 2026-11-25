@@ -129,9 +129,19 @@ function isSafeImageUrl(url) {
   }
 }
 
+// Pre-built figures (stat charts, statCharts.js) placed through this same
+// hook. Only items registered here in memory at render time are trusted —
+// a `figureHtml` that arrives from saved/edited content JSON is never used.
+const trustedFigures = new WeakSet();
+export function trustFigure(item) {
+  trustedFigures.add(item);
+  return item;
+}
+
 // Only fields we generated ourselves are used; nothing from the LLM is ever
 // inserted as markup (alt is escaped text).
 export function buildFigureHtml(image) {
+  if (image && trustedFigures.has(image)) return image.figureHtml || '';
   if (!isSafeImageUrl(image?.url) || !image?.alt) return '';
   const size = Number.isInteger(image.width) && Number.isInteger(image.height) ? ` width="${image.width}" height="${image.height}"` : '';
   return `<figure class="pseo-figure" style="margin:2rem 0;"><img src="${escapeAttr(image.url)}" alt="${escapeAttr(image.alt)}"${size} loading="lazy" decoding="async" style="display:block;width:100%;height:auto;border-radius:8px;" /></figure>`;

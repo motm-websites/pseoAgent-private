@@ -3,6 +3,7 @@ import { toTitleCase } from './staticPageRenderer.js';
 import { resolveColorExpr } from './themeResolution.js';
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
+import { applyStatCitations, stripStatRefs, renderDataSourcesHtml } from './statCitations.js';
 import { isDefaultPresentation, hasSidebar, buildTocNavHtml, buildSidebarHtml, buildCtaCardHtml, buildFloatingCtaHtml, buildLayoutCss } from './pageLayout.js';
 
 // Re-exported for backward compatibility — this module's own tests
@@ -608,7 +609,7 @@ function buildFaqSchema(faq) {
     mainEntity: faq.map((f) => ({
       '@type': 'Question',
       name: f?.question || '',
-      acceptedAnswer: { '@type': 'Answer', text: stripHtml(f?.answerHtml) },
+      acceptedAnswer: { '@type': 'Answer', text: stripHtml(stripStatRefs(f?.answerHtml)) },
     })),
   };
 }
@@ -667,6 +668,7 @@ export function computeSlugPaths(siteProfile, slug) {
 
 export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, companyName }) {
   console.log(`${LOG} starting — slug="${slug}" keyword="${entry?.keyword}"`);
+  content = applyStatCitations(content); // [Sn] -> source links; no-op without content.stats
 
   const { componentName, routePath, filePath } = computeSlugPaths(siteProfile, slug);
 
@@ -876,6 +878,11 @@ ${references
           </ul>
         </section>`;
   }
+
+  // "Data sources" for verified stats (statCitations.js) — rendered with the
+  // references, so every layout below that places references places it too.
+  const dataSourcesHtml = renderDataSourcesHtml(content?.stats);
+  if (dataSourcesHtml) referencesTsx += `${referencesTsx ? '\n' : ''}        <div dangerouslySetInnerHTML={{ __html: ${jsExpr(dataSourcesHtml)} }} />`;
 
   // "On this page" — only worth showing with more than one H2 section (a
   // one-entry TOC isn't useful navigation, just noise above the fold).
