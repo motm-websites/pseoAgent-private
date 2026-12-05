@@ -28,17 +28,61 @@ function words(text) {
   );
 }
 
-// A published entry's site path: its stored page_path when it is a "/"
-// route, otherwise the path of its live URL. null when neither is usable.
-export function publishedPagePath(entry) {
-  const stored = typeof entry?.page_path === 'string' ? entry.page_path.trim() : '';
-  if (stored.startsWith('/') && !stored.startsWith('//')) return stored;
+// A published entry's public site path. The live URL is the address the
+// live check confirmed, so it wins. page_path is where the file sits in the
+// repo, which is not always its public path: a site with its own output
+// folder keeps pseo-pages/<slug>.html in the repo and serves it at /<slug>.
+// page_path is only used when there is no usable live URL. null when
+// neither is usable.
+function livePath(liveUrl) {
   try {
-    const p = new URL(entry?.live_url).pathname;
+    const p = new URL(liveUrl).pathname;
     return p && p !== '/' ? p : null;
   } catch {
     return null;
   }
+}
+
+function storedPath(entry) {
+  const stored = typeof entry?.page_path === 'string' ? entry.page_path.trim() : '';
+  return stored.startsWith('/') && !stored.startsWith('//') ? stored : null;
+}
+
+export function publishedPagePath(entry) {
+  return livePath(entry?.live_url) || storedPath(entry);
+}
+
+// Repo paths that earlier pages linked to by mistake (page_path) mapped to
+// the page's real public path (live URL), for every published entry where the
+// two differ. Used to repair links in content saved before this fix.
+export function staleLinkMap(rows) {
+  const map = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const stored = storedPath(row);
+    const live = livePath(row?.live_url);
+    if (stored && live && stored !== live) map.set(stored, live);
+  }
+  return map;
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Rewrites href="<stale repo path>" to the live path in every string of saved
+// content, and fixes saved relatedPages entries. Returns content unchanged
+// (same object) when there is nothing to repair.
+export function repairPublishedLinks(content, map) {
+  if (!content || !(map instanceof Map) || !map.size) return content;
+  const patterns = [...map].map(([from, to]) => [new RegExp(`(href=\\\\?["'])${escapeRegExp(from)}(\\\\?["'#?])`, 'g'), to]);
+  let json = JSON.stringify(content);
+  const before = json;
+  for (const [re, to] of patterns) json = json.replace(re, (_, a, b) => `${a}${to}${b}`);
+  const next = json === before ? { ...content } : JSON.parse(json);
+  if (Array.isArray(next.relatedPages)) {
+    next.relatedPages = next.relatedPages.map((r) => (r && map.has(r.path) ? { ...r, path: map.get(r.path) } : r));
+  }
+  return JSON.stringify(next) === before ? content : next;
 }
 
 // Rows from lpb_pseo_entries ({ id, keyword, page_path, live_url, title,

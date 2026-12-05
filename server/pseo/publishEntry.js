@@ -1,6 +1,6 @@
 import { supabase } from '../lib/supabase.js';
 import { withPageUsage } from '../lib/aiUsage.js';
-import { toPublishedPages, selectRelatedPages } from './relatedPages.js';
+import { toPublishedPages, selectRelatedPages, staleLinkMap, repairPublishedLinks } from './relatedPages.js';
 import { readSiteProfile } from './readSite.js';
 import { researchCompetitors, searchReferenceCandidates } from './competitorResearch.js';
 import { buildCitableSources, selectTopReferences, referenceSearchQueries, MAX_REFERENCES } from './sourceClassifier.js';
@@ -116,7 +116,8 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
   // The site's own published PSEO pages: extra internal-link targets for the
   // planner/writer/validator (relatedPages.js linkablePages()) and the source
   // of the "Related pages" section. A plain Supabase read, no AI.
-  siteProfile.publishedPages = await loadPublishedPagesForLinking(project.id, entry.id);
+  const published = await loadPublishedPagesForLinking(project.id, entry.id);
+  siteProfile.publishedPages = published.pages;
   const wordCountTarget = resolveWordCountTarget(effectiveWordCountTarget(entry, project));
 
   const imageCount = resolveImageCount(project);
@@ -133,7 +134,9 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     // seoValidation.js's entity-level checks that depend on it simply don't
     // run, same "where applicable" degradation as everywhere else.
     const companyData = await loadCompanyData(project.id);
-    const savedContent = withRelatedPages(entry.generated_content, entry, siteProfile);
+    // Content saved before the live-URL fix may link to a page's repo path
+    // (e.g. /pseo-pages/<slug>.html) instead of its public path: repair it.
+    const savedContent = withRelatedPages(repairPublishedLinks(entry.generated_content, published.staleLinks), entry, siteProfile);
     const withImages = await reconcileSavedImages({ project, entry, content: savedContent, imageCount, aiConfig, companyData, logTag });
     const content = await reconcileSavedInteractiveCta({ project, entry, content: withImages, siteProfile, aiConfig, companyData, logTag });
     return {
@@ -367,7 +370,8 @@ async function reconcileSavedImages({ project, entry, content, imageCount, aiCon
 }
 
 // Published pages of this project (except this entry) as internal-link
-// targets, newest first. Never throws: a failed read means no extra targets.
+// targets, newest first, plus the repo-path → live-path map used to repair
+// older saved links. Never throws: a failed read means no extra targets.
 async function loadPublishedPagesForLinking(projectId, excludeEntryId) {
   try {
     const { data, error } = await supabase
@@ -378,10 +382,10 @@ async function loadPublishedPagesForLinking(projectId, excludeEntryId) {
       .order('published_at', { ascending: false, nullsFirst: false })
       .limit(200);
     if (error) throw error;
-    return toPublishedPages(data, excludeEntryId);
+    return { pages: toPublishedPages(data, excludeEntryId), staleLinks: staleLinkMap(data) };
   } catch (err) {
     console.error('[pseo:related-pages] loading published pages failed — continuing without them:', err?.message || err);
-    return [];
+    return { pages: [], staleLinks: new Map() };
   }
 }
 
