@@ -10,6 +10,7 @@ import {
   ArrowRight,
   Trash2,
   FilePlus2,
+  Layers,
   FolderKanban,
   Globe,
   Loader2,
@@ -112,7 +113,7 @@ const STEPS = [
 // Per-card overflow menu — consolidates the two bare icon buttons (create
 // pages / delete) into one kebab menu, matching the reference's pattern.
 // Same two real actions, no new functionality.
-function ProjectCardMenu({ onCreatePages, onDelete }) {
+function ProjectCardMenu({ onCreatePages, onAutomatedPages, onDelete }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
 
@@ -145,6 +146,16 @@ function ProjectCardMenu({ onCreatePages, onDelete }) {
             className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50"
           >
             <FilePlus2 className="w-3.5 h-3.5" /> Create new pages
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onAutomatedPages();
+            }}
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50"
+          >
+            <Layers className="w-3.5 h-3.5" /> Automated pages
           </button>
           <button
             type="button"
@@ -450,6 +461,7 @@ export default function Dashboard() {
                     </div>
                     <ProjectCardMenu
                       onCreatePages={() => navigate(`/projects/${project.id}/add-pages`)}
+                      onAutomatedPages={() => navigate(`/projects/${project.id}/automated-pages`)}
                       onDelete={() => setConfirmingId(project.id)}
                     />
                   </div>
