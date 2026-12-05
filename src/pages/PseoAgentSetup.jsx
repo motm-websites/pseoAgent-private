@@ -118,7 +118,7 @@ export default function PseoAgentSetup() {
   // PATCH /projects/:id/ai-config for changing it later once credits return).
   const [aiProviders, setAiProviders] = useState([]);
   const [aiProvider, setAiProvider] = useState('openai');
-  const [aiModel, setAiModel] = useState('gpt-5.6-terra');
+  const [aiModel, setAiModel] = useState('gpt-6.1-terra');
   useEffect(() => {
     fetchAiConfig()
       .then(({ providers }) => {

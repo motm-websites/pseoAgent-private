@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase.js';
+import { withPageUsage } from '../lib/aiUsage.js';
 import { readSiteProfile } from './readSite.js';
 import { researchCompetitors, searchReferenceCandidates } from './competitorResearch.js';
 import { buildCitableSources, selectTopReferences, referenceSearchQueries, MAX_REFERENCES } from './sourceClassifier.js';
@@ -149,7 +150,10 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
   // false for publishEntry()'s automatic quality-check rewrite — the page was
   // already charged for this content. Re-publishing saved content (the
   // branch above) never comes through here, so it is always free.
-  const generateFresh = async () => {
+  // Every AI call made for this page is tallied and logged as one
+  // "[pseo-ai] page cost" line (lib/aiUsage.js) — observation only.
+  const generateFresh = () => withPageUsage(`entryId=${entry.id} keyword="${entry.keyword}"`, generateFreshUntracked);
+  const generateFreshUntracked = async () => {
     const companyData = await loadCompanyData(project.id);
 
     // --- Knowledge Extraction stage (additive, CLAUDE.md §14) ---
@@ -203,7 +207,10 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     // section. It never throws, so it can't fail the page.
     const stats = await statsStep({ reuseStats, collect: () => collectPageStats({ project, entry, aiConfig, competitorInsights: rawCompetitorInsights, logTag }) });
     const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap: project.resource_map, wordCountTarget, stats });
-    const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig, shouldStop, resourceMap: project.resource_map, wordCountTarget, stats });
+    // cacheKey: every writing call of this page shares one prompt prefix, so
+    // OpenAI's prompt cache is routed to the same place for all of them.
+    const writerAiConfig = { ...aiConfig, cacheKey: `pseo-entry-${entry.id}` };
+    const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig: writerAiConfig, shouldStop, resourceMap: project.resource_map, wordCountTarget, stats });
     if (Array.isArray(stats)) {
       content.stats = stats;
       // Chart SPECS only (which stats, where) — drawn from content.stats at publish time.

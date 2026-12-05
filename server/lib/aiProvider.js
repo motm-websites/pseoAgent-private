@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
+import { recordUsage } from './aiUsage.js';
 
 // ============================================================================
 // AI provider abstraction — the ONE central place every PSEO stage that needs
@@ -36,10 +37,15 @@ const LOG = '[pseo-ai]';
 // names/labels are never hardcoded anywhere else in this codebase). ----
 export const AI_MODELS = {
   claude: [{ id: 'claude-sonnet-4-6', label: 'Claude Sonnet', description: 'Existing Claude pipeline model' }],
+  // First entry = the default model every picker preselects (the UI uses
+  // models[0]) — GPT-6.1 Terra, the tested best price/quality choice.
   openai: [
-    { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', description: 'Highest quality / complex reasoning' },
-    { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra', description: 'Balanced quality + cost' },
-    { id: 'gpt-5.6-luna', label: 'GPT-5.6 Luna', description: 'Cost-sensitive / high-volume' },
+    { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', description: 'Recommended: balanced quality + cost' },
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', description: 'Highest quality, about 2x the cost of GPT-6.1 Terra' },
+    { id: 'gpt-6-luna', label: 'GPT-6 Luna', description: 'Lowest cost, for simple extraction tasks' },
+    { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', description: 'Older model, most expensive' },
+    { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra', description: 'Older model' },
+    { id: 'gpt-5.6-luna', label: 'GPT-5.6 Luna', description: 'Older model, cost-sensitive' },
   ],
 };
 
@@ -79,7 +85,7 @@ export function validateProviderModel(provider, model) {
 }
 
 export function defaultModelFor(provider) {
-  if (provider === 'openai') return process.env.OPENAI_MODEL || 'gpt-5.6-terra';
+  if (provider === 'openai') return process.env.OPENAI_MODEL || 'gpt-6.1-terra';
   return process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-6';
 }
 
@@ -139,26 +145,83 @@ async function streamClaude(client, model, prompt, maxTokens, signal, timeoutMs)
   return fullText;
 }
 
-async function streamOpenAI(client, model, prompt, maxTokens, signal, timeoutMs) {
+async function streamOpenAI(client, model, prompt, maxTokens, signal, timeoutMs, { stage, reasoningEffort, cacheKey } = {}) {
   let fullText = '';
+  let usage = null;
   try {
-    const stream = await client.chat.completions.create(
-      {
-        model,
-        max_completion_tokens: maxTokens,
-        stream: true,
-        messages: [{ role: 'user', content: prompt }],
-      },
-      { signal }
-    );
+    const params = {
+      model,
+      max_completion_tokens: maxTokens,
+      stream: true,
+      // The final chunk then carries the call's token usage (no extra cost).
+      stream_options: { include_usage: true },
+      messages: [{ role: 'user', content: prompt }],
+    };
+    if (reasoningEffort) params.reasoning_effort = reasoningEffort;
+    // Routes calls that share a prompt prefix (every writing call of one
+    // page) to the same cache, so the repeated part is billed at the cached rate.
+    if (cacheKey) params.prompt_cache_key = cacheKey;
+    const stream = await client.chat.completions.create(params, { signal });
     for await (const chunk of stream) {
       const delta = chunk.choices?.[0]?.delta?.content;
       if (delta) fullText += delta;
+      if (chunk.usage) usage = chunk.usage;
     }
   } catch (err) {
     throw new Error(`OpenAI request failed: ${failureMessage(err, signal, timeoutMs)}`);
   }
+  recordUsage({ stage: stage || 'unspecified', model, usage });
   return fullText;
+}
+
+// ---- Per-stage model and reasoning routing (cost control) ----
+// Lets cheap, low-stakes stages run on a cheaper model, and short writing
+// calls use less hidden reasoning, without touching any project's saved
+// model. Every setting is opt-in through env vars and applies to OpenAI
+// only; unset (the default) means every stage uses the project's model and
+// the model's default reasoning, exactly as before.
+//   PSEO_MODEL_LIGHT / PSEO_MODEL_WRITING / PSEO_MODEL_PLANNING   e.g. gpt-6-luna / gpt-6.1-terra / gpt-6.1-terra
+//   PSEO_REASONING_LIGHT / PSEO_REASONING_WRITING / PSEO_REASONING_PLANNING   none | low | medium | high
+export const STAGE_TIERS = {
+  light: ['knowledge-extraction', 'image-planning', 'interactive-cta'],
+  writing: [
+    'content-writing',
+    'faq-generation',
+    'conclusion-generation',
+    'answer-first-generation',
+    'section-regeneration',
+    'faq-regeneration',
+    'answer-first-regeneration',
+    'cta-regeneration',
+  ],
+  planning: ['page-planning'],
+};
+
+const REASONING_VALUES = ['none', 'low', 'medium', 'high'];
+
+export function stageTier(stage) {
+  for (const [tier, stages] of Object.entries(STAGE_TIERS)) if (stages.includes(stage)) return tier;
+  return null;
+}
+
+// Returns { model, reasoningEffort } for one OpenAI call. A configured value
+// that isn't valid is ignored with a warning, never sent to the API.
+export function resolveStageRouting(stage, model, env = process.env) {
+  const tier = stageTier(stage);
+  if (!tier) return { model, reasoningEffort: null };
+  const key = tier.toUpperCase();
+  let routedModel = model;
+  const override = env[`PSEO_MODEL_${key}`];
+  if (override) {
+    if (isValidModel('openai', override)) routedModel = override;
+    else console.warn(`${LOG} PSEO_MODEL_${key}="${override}" is not a known OpenAI model — ignored`);
+  }
+  let reasoningEffort = env[`PSEO_REASONING_${key}`] || null;
+  if (reasoningEffort && !REASONING_VALUES.includes(reasoningEffort)) {
+    console.warn(`${LOG} PSEO_REASONING_${key}="${reasoningEffort}" is not one of ${REASONING_VALUES.join('/')} — ignored`);
+    reasoningEffort = null;
+  }
+  return { model: routedModel, reasoningEffort };
 }
 
 // generateText({ prompt, maxTokens, provider, model, stage, anthropicClient,
@@ -187,6 +250,7 @@ export async function generateText({
   anthropicClient,
   openaiClient,
   timeoutMs = AI_CALL_TIMEOUT_MS,
+  cacheKey,
 }) {
   const resolvedProvider = provider || (process.env.AI_PROVIDER === 'openai' ? 'openai' : SERVER_DEFAULT_PROVIDER);
 
@@ -199,14 +263,23 @@ export async function generateText({
     if (!valid) throw new Error(error);
   }
 
-  const resolvedModel = model || defaultModelFor(resolvedProvider);
+  const baseModel = model || defaultModelFor(resolvedProvider);
   const stageLabel = stage || 'unspecified';
+  const routing = resolvedProvider === 'openai' ? resolveStageRouting(stageLabel, baseModel) : { model: baseModel, reasoningEffort: null };
+  const resolvedModel = routing.model;
 
-  console.log(`${LOG} stage=${stageLabel} provider=${resolvedProvider} model=${resolvedModel} maxTokens=${maxTokens ?? 'n/a'}`);
+  console.log(
+    `${LOG} stage=${stageLabel} provider=${resolvedProvider} model=${resolvedModel}${resolvedModel !== baseModel ? ` (routed from ${baseModel})` : ''}` +
+      `${routing.reasoningEffort ? ` reasoning=${routing.reasoningEffort}` : ''} maxTokens=${maxTokens ?? 'n/a'}`
+  );
 
   const signal = AbortSignal.timeout(timeoutMs);
   if (resolvedProvider === 'openai') {
-    return streamOpenAI(openaiClient || getOpenAIClient(), resolvedModel, prompt, maxTokens, signal, timeoutMs);
+    return streamOpenAI(openaiClient || getOpenAIClient(), resolvedModel, prompt, maxTokens, signal, timeoutMs, {
+      stage: stageLabel,
+      reasoningEffort: routing.reasoningEffort,
+      cacheKey,
+    });
   }
   return streamClaude(anthropicClient || getAnthropicClient(), resolvedModel, prompt, maxTokens, signal, timeoutMs);
 }

@@ -80,11 +80,17 @@ test('routes to OpenAI when provider="openai" is explicit, with the requested mo
   assert.equal(captured.stream, true);
 });
 
-test('OpenAI model defaults to gpt-5.6-terra when provider is given without a model', async () => {
+test('OpenAI model defaults to gpt-6.1-terra when provider is given without a model', async () => {
   let captured = null;
   const openaiClient = fakeOpenAIClient({ capture: (p) => (captured = p) });
-  await generateText({ prompt: 'hi', maxTokens: 10, provider: 'openai', openaiClient });
-  assert.equal(captured.model, 'gpt-5.6-terra');
+  const savedModel = process.env.OPENAI_MODEL;
+  delete process.env.OPENAI_MODEL;
+  try {
+    await generateText({ prompt: 'hi', maxTokens: 10, provider: 'openai', openaiClient });
+  } finally {
+    if (savedModel !== undefined) process.env.OPENAI_MODEL = savedModel;
+  }
+  assert.equal(captured.model, 'gpt-6.1-terra');
 });
 
 test('Claude stream accumulation only reads text_delta content_block_delta events, ignoring others', async () => {
@@ -107,7 +113,7 @@ test('AI_MODELS / AI_PROVIDERS registry shape', () => {
   assert.equal(AI_MODELS.claude[0].id, 'claude-sonnet-4-6');
   assert.deepEqual(
     AI_MODELS.openai.map((m) => m.id),
-    ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']
+    ['gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']
   );
 });
 

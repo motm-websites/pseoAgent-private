@@ -162,7 +162,7 @@ function stripEmDashes(text) {
 // response is converted to international format (6.5 crore -> 65 million).
 async function streamClaudeText(prompt, aiConfig, stage, companyData = '') {
   const callAi = aiConfig?.generateTextImpl || generateText;
-  const text = await callAi({ prompt, maxTokens: MAX_TOKENS, provider: aiConfig?.provider, model: aiConfig?.model, stage });
+  const text = await callAi({ prompt, maxTokens: MAX_TOKENS, provider: aiConfig?.provider, model: aiConfig?.model, stage, cacheKey: aiConfig?.cacheKey });
   if (htmlHasNonLatinScript(text, { allowedText: companyData })) throw new Error('response contains non-English (non-Latin) text');
   return toInternationalNumbers(text);
 }
@@ -541,16 +541,64 @@ Output ONLY the HTML.`;
 // action phrase itself: the real CTA (with its real button) already
 // follows immediately after, so this only needs to be the summarizing
 // bridge into it, never a second, duplicate call-to-action.
-function buildConclusionPrompt({ blueprint, companyData, revisionNotes, stats, usedStatIds }) {
-  return `You are writing the CONCLUSION section for the end of a web page's article body — the final piece of reading content before the page's dedicated call-to-action section, which is generated separately and rendered immediately after your text.
+// ---- Prompt caching (cost control) ----
+// Every section, FAQ and conclusion call of one page used to resend the same
+// large block (company data, verified stats, internal links, house rules) in
+// a different position each time, so none of it could be served from
+// OpenAI's prompt cache. Each prompt now starts with ONE identical prefix,
+// built only from things that stay the same for the whole page, and puts
+// everything that changes per call (this section, earlier sections, word
+// budget, stats already used) after it. OpenAI bills a repeated prefix of
+// 1,024+ tokens at the cached rate (5-10% of the normal input price). The
+// instructions themselves are the same words as before, only reordered.
+function buildSharedPagePrefix({ blueprint, companyData, internalLinks, revisionNotes, stats }) {
+  return `You are writing one part of a web page. The shared page context comes first; the specific task for this call comes at the end.
 ${formatRevisionNotesBlock(revisionNotes)}
-
-Page topic / primary keyword: ${blueprint?.primaryKeyword || blueprint?.metaTitle || 'Not specified'}
-Page type: ${blueprint?.pageType || 'Not specified'}
+Page context:
+- Page type: ${blueprint?.pageType || 'Not specified'}
+- Meta title: ${blueprint?.metaTitle || 'Not specified'}
+- Primary keyword: ${blueprint?.primaryKeyword || 'Not specified'}
+- Secondary keywords: ${(blueprint?.secondaryKeywords || []).join(', ') || 'None'}
 
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
-${formatStatsBlock(stats, usedStatIds)}${stats?.length ? `${STATS_RULE}\n` : ''}
+${formatStatsBlock(stats)}
+Available internal links (use only where the task below allows links, as <a href="toPath">anchor text</a>, always a real "/"-prefixed route path from this list, never a page anchor like "#contact" and never an invented path):
+${formatInternalLinksBlock(internalLinks || [])}
+
+House rules for every part of this page:
+- ${NO_EM_DASH_INSTRUCTION}
+- ${ENGLISH_INSTRUCTION}
+- ${numbersRule(companyData, stats)}
+
+TASK FOR THIS CALL
+`;
+}
+
+// Stats an earlier part of the page already cited, stated after the shared
+// prefix (formatStatsBlock() used to mark them inline, which changed the
+// prefix on every call). STATS_RULE's "skip any marked ALREADY USED" still
+// reads naturally against this line.
+function formatUsedStatsLine(stats, usedStatIds) {
+  if (!Array.isArray(stats) || !stats.length || !usedStatIds?.length) return '';
+  const known = new Set(stats.map((s) => String(s.id).toLowerCase()));
+  const used = [...new Set(usedStatIds.map((id) => String(id).toLowerCase()))].filter((id) => known.has(id));
+  if (!used.length) return '';
+  return `\nStatistics ALREADY USED earlier on the page (do not use these again): ${used.map((id) => `[${id.toUpperCase()}]`).join(', ')}\n`;
+}
+
+// Written for the shared content-generation layer (contentWriter.js) so
+// every publishing path (WordPress, GitHub, VPS/SFTP) automatically renders
+// the same Conclusion — see renderPage.js/staticPageRenderer.js, which all
+// render content.conclusion as one final section, after FAQ, immediately
+// before the existing CTA section. Deliberately does NOT write a button/
+// action phrase itself: the real CTA (with its real button) already
+// follows immediately after, so this only needs to be the summarizing
+// bridge into it, never a second, duplicate call-to-action.
+function buildConclusionPrompt({ blueprint, companyData, internalLinks, revisionNotes, stats, usedStatIds }) {
+  return `${buildSharedPagePrefix({ blueprint, companyData, internalLinks, revisionNotes, stats })}
+You are writing the CONCLUSION section for the end of the web page's article body — the final piece of reading content before the page's dedicated call-to-action section, which is generated separately and rendered immediately after your text.
+${formatUsedStatsLine(stats, usedStatIds)}${stats?.length ? `${STATS_RULE}\n` : ''}
 The company's actual offer, for context only (do not restate this as a button or a CTA line yourself — it informs what kind of help you can naturally reference):
 ${blueprint?.cta?.body || blueprint?.cta?.headline || 'Not specified'}
 
@@ -561,12 +609,10 @@ Write a short conclusion, exactly 2-3 sentences (roughly 50-80 words), that:
 Do NOT:
 - Open with generic filler such as "In conclusion," "To sum up," or "In summary" — start directly with the substance.
 - Repeat the page's title/H1 word-for-word.
-- Include a button, link, or direct-action phrase (e.g. "click here," "get started," "register now," "contact us today," "book a call") — the real CTA button is rendered separately, immediately after this text, and duplicating it here would repeat the same action twice on the page.
+- Include a button, link, or direct-action phrase (e.g. "click here," "get started," "register now," "contact us today," "book a call") — the real CTA button is rendered separately, immediately after this text, and duplicating it here would repeat the same action twice on the page. Do not use any of the internal links above in the conclusion.
 - Invent a company name, offer, statistic, or claim not present in the company data above.
 
 As semantic HTML: exactly one or two <p> tags — no heading tag (the "Conclusion" heading itself is rendered separately, not written by you), no <html>/<body>, no markdown code fences, no commentary before/after.
-
-${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION} ${numbersRule(companyData, stats)}
 
 Output ONLY the HTML.`;
 }
@@ -577,22 +623,22 @@ function buildSectionPrompt({ section, blueprint, companyData, internalLinks, pr
       ? section.keyPoints.map((k) => `- ${k}`).join('\n')
       : 'None specified.';
 
-  const internalLinksBlock = formatInternalLinksBlock(internalLinks);
+  return `${buildSharedPagePrefix({ blueprint, companyData, internalLinks, revisionNotes, stats })}
+You are writing ONE section of the web page's body content. Write only this section's inner HTML — no <h1>/<h2>/<h3> heading tag (the heading is rendered separately), no <html>/<body>/<head>, no JSX, no markdown code fences. Semantic HTML only: <p>, <ul>/<ol>/<li>, <strong>, <em>, etc.
 
-  return `You are writing ONE section of a web page's body content. Write only this section's inner HTML — no <h1>/<h2>/<h3> heading tag (the heading is rendered separately), no <html>/<body>/<head>, no JSX, no markdown code fences. Semantic HTML only: <p>, <ul>/<ol>/<li>, <strong>, <em>, etc.
-${formatRevisionNotesBlock(revisionNotes)}
+Rules for every body section of this page:
+- Keep paragraphs short (2-4 sentences). Use bullet/numbered lists where the key points given below are naturally list-like.
+- Weave in the primary/secondary keywords naturally — never keyword-stuff.
+- ${statsRule(stats, 'If the data/example requirement given below calls for a statistic, NEVER invent a specific number, percentage, or source URL/citation. Use neutral attributive phrasing (e.g. "according to industry research," "studies of B2B buyers suggest") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic/data point is needed here>] — a later step will source and replace it. Do not fabricate a precise figure under any circumstances.')}
+- If the data/example requirement given below calls for a real example or case study and the company data above doesn't supply one, describe the KIND of example that belongs here rather than inventing a specific fabricated client, project, or result.
+- ${TABLE_RULE}
+- Write ONLY reader-facing content. NEVER include internal editorial, production, or review instructions in the output — for example, never write anything resembling "before publication, require review by...", "provide this framework as a downloadable checklist", "from the content team", or "the writer/editor should...". If the section guidance mentions a review step, a downloadable asset, or an internal process, either turn it into genuine reader-facing prose (e.g. a real CTA offering to request a resource) or omit it entirely — never restate an internal instruction as if it were content.
+- Do not claim the reader can download a checklist, guide, or resource from this page. No download mechanism exists here — if you want to reference an additional resource, phrase it as something the reader can ASK FOR or REQUEST (tying it to the page's own contact/CTA path), never "download."
+- Internal links: use the available internal links above naturally within the section's prose ONLY if genuinely relevant there — never invent a path not in that list.
+- Follow the house rules above (no em-dashes or en-dashes, English only, only the allowed figures).
 
 Length budget for THIS section: approximately ${wordBudget} words. This is a real constraint, not a suggestion — this ${blueprint?.pageType || 'page'} is targeting a ${targetRange.min}-${targetRange.max} word total (hard ceiling: ${targetRange.ceiling} words — never exceed this regardless of page type), and every section running long is exactly why past pages have overshot badly (one recent page came in at ~6,300 words against a much smaller target). Stay close to this section's budget; do not pad with restated points or filler.
-
-Page context:
-- Page type: ${blueprint?.pageType || 'Not specified'}
-- Meta title: ${blueprint?.metaTitle || 'Not specified'}
-- Primary keyword: ${blueprint?.primaryKeyword || 'Not specified'}
-- Secondary keywords: ${(blueprint?.secondaryKeywords || []).join(', ') || 'None'}
-
-Company data (never invent facts beyond this):
-${companyData || 'None provided'}
-${formatStatsBlock(stats, usedStatIds)}
+${formatUsedStatsLine(stats, usedStatIds)}
 Sections already written before this one — do not repeat their content, build on them, and keep the page flowing coherently as one piece:
 ${priorSummary || 'This is the first section after the answer-first opening.'}
 
@@ -603,19 +649,8 @@ This section to write:
 ${keyPointsBlock}
 - Data/example requirement: ${section?.dataOrExample || 'None specified for this section.'}${formatPlannedStats(section, stats)}
 
-Available internal links (use naturally within this section's prose ONLY if genuinely relevant here, as <a href="toPath">anchor text</a> — never invent a path not in this list):
-${internalLinksBlock}
 
-Rules:
-- Keep paragraphs short (2-4 sentences). Use bullet/numbered lists where the key points above are naturally list-like.
-- Weave in the primary/secondary keywords naturally — never keyword-stuff.
-- ${statsRule(stats, 'If the data/example requirement calls for a statistic, NEVER invent a specific number, percentage, or source URL/citation. Use neutral attributive phrasing (e.g. "according to industry research," "studies of B2B buyers suggest") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic/data point is needed here>] — a later step will source and replace it. Do not fabricate a precise figure under any circumstances.')}
-- If the data/example requirement calls for a real example or case study and the company data above doesn't supply one, describe the KIND of example that belongs here rather than inventing a specific fabricated client, project, or result.
-- ${TABLE_RULE}
-- Write ONLY reader-facing content. NEVER include internal editorial, production, or review instructions in the output — for example, never write anything resembling "before publication, require review by...", "provide this framework as a downloadable checklist", "from the content team", or "the writer/editor should...". If the guidance above mentions a review step, a downloadable asset, or an internal process, either turn it into genuine reader-facing prose (e.g. a real CTA offering to request a resource) or omit it entirely — never restate an internal instruction as if it were content.
-- Do not claim the reader can download a checklist, guide, or resource from this page. No download mechanism exists here — if you want to reference an additional resource, phrase it as something the reader can ASK FOR or REQUEST (tying it to the page's own contact/CTA path), never "download."
-- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION} ${numbersRule(companyData, stats)}
-- Output ONLY this section's inner HTML — no prose commentary, no code fences, no heading tag.`;
+Output ONLY this section's inner HTML — no prose commentary, no code fences, no heading tag.`;
 }
 
 // One question per call, plain HTML out — deliberately NOT a batched JSON
@@ -628,22 +663,17 @@ Rules:
 // same reliable pattern already used for section bodies and the
 // answer-first block (stripCodeFence(), no JSON.parse at all).
 function buildFaqAnswerPrompt({ faqItem, blueprint, companyData, internalLinks, revisionNotes, stats, usedStatIds }) {
-  const internalLinksBlock = formatInternalLinksBlock(internalLinks);
-  return `You are writing the answer to ONE frequently-asked question for a web page about "${blueprint?.primaryKeyword || blueprint?.metaTitle || 'this topic'}".
-${formatRevisionNotesBlock(revisionNotes)}
-
-Company data (never invent facts beyond this):
-${companyData || 'None provided'}
-${formatStatsBlock(stats, usedStatIds)}
+  return `${buildSharedPagePrefix({ blueprint, companyData, internalLinks, revisionNotes, stats })}
+You are writing the answer to ONE frequently-asked question for the web page about "${blueprint?.primaryKeyword || blueprint?.metaTitle || 'this topic'}".
+${formatUsedStatsLine(stats, usedStatIds)}
 Question: ${faqItem?.question}
 Guidance: ${faqItem?.answerGuidance || 'Answer directly and concisely.'}
 
 Write a concise, 2-3 sentence answer as semantic HTML (a single <p>, or a short <ul> if genuinely list-like) — snippet/voice-answer friendly, answering the question directly in the first sentence. ${statsRule(stats, "Never invent a specific statistic/figure/source URL — use neutral attributive phrasing and an inline [STAT: <what's needed>] marker if a stat is genuinely needed (same rule as the rest of the page).")}
 
-Available internal links (use naturally ONLY if genuinely relevant to this specific answer, as <a href="toPath">anchor text</a> — always a real, "/"-prefixed route path from this list, NEVER a page anchor like "#contact" and never an invented path):
-${internalLinksBlock}
+Internal links: use the available internal links above naturally ONLY if genuinely relevant to this specific answer.
 
-${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION} ${numbersRule(companyData, stats)}
+Follow the house rules above (no em-dashes or en-dashes, English only, only the allowed figures).
 
 Output ONLY the HTML for this answer — no prose commentary, no code fences, no JSON, no restating the question.`;
 }
@@ -911,7 +941,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
   throwIfStopped(shouldStop);
   console.log(`${LOG} writing conclusion (budget ~${CONCLUSION_WORD_BUDGET} words)`);
   const conclusionAttempt = await callWithRetry('conclusion', () =>
-    streamClaudeText(buildConclusionPrompt({ blueprint, companyData, revisionNotes, stats, usedStatIds: [...usedStatIds] }), aiConfig, 'conclusion-generation', companyData)
+    streamClaudeText(buildConclusionPrompt({ blueprint, companyData, internalLinks, revisionNotes, stats, usedStatIds: [...usedStatIds] }), aiConfig, 'conclusion-generation', companyData)
   );
   const conclusionBodyHtml = conclusionAttempt.error
     ? `<p><em>[Content generation failed for the conclusion: ${conclusionAttempt.error} — please regenerate.]</em></p>`

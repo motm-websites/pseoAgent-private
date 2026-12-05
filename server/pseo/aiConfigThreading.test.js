@@ -154,3 +154,30 @@ test('knowledgeExtraction.extractKnowledgeBase() with no company data/scraped te
   const kb = await extractKnowledgeBase({ companyData: null, scrapedText: null, siteProfile: null, aiConfig: { generateTextImpl } });
   assert.equal(kb.companyName, null);
 });
+
+test('knowledgeExtraction.extractKnowledgeBase() reuses the parsed extraction for identical company data (one AI call), but not for changed data', async () => {
+  const { clearKnowledgeBaseCache } = await import('./knowledgeExtraction.js');
+  clearKnowledgeBaseCache();
+  let calls = 0;
+  const generateTextImpl = async () => (calls++, JSON.stringify({ companyName: 'Acme Cache Co', services: [{ name: 'Leads' }] }));
+  const aiConfig = { provider: 'openai', model: 'gpt-6.1-terra', generateTextImpl };
+  const first = await extractKnowledgeBase({ companyData: 'Acme Cache Co sells leads.', siteProfile: null, aiConfig, useCache: true });
+  const second = await extractKnowledgeBase({ companyData: 'Acme Cache Co sells leads.', siteProfile: null, aiConfig, useCache: true });
+  assert.equal(calls, 1, 'second page with the same company data makes no AI call');
+  assert.deepEqual(second, first);
+  await extractKnowledgeBase({ companyData: 'Acme Cache Co sells leads and ads.', siteProfile: null, aiConfig, useCache: true });
+  assert.equal(calls, 2, 'changed company data is extracted again');
+  clearKnowledgeBaseCache();
+});
+
+test('knowledgeExtraction.extractKnowledgeBase() never caches a failed (unparseable) extraction', async () => {
+  const { clearKnowledgeBaseCache } = await import('./knowledgeExtraction.js');
+  clearKnowledgeBaseCache();
+  let calls = 0;
+  const generateTextImpl = async () => (calls++, 'not json');
+  const aiConfig = { provider: 'openai', model: 'gpt-6.1-terra', generateTextImpl };
+  await extractKnowledgeBase({ companyData: 'Broken Co', siteProfile: null, aiConfig, useCache: true });
+  await extractKnowledgeBase({ companyData: 'Broken Co', siteProfile: null, aiConfig, useCache: true });
+  assert.equal(calls, 2);
+  clearKnowledgeBaseCache();
+});
