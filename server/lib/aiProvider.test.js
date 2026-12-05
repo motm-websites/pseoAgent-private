@@ -107,7 +107,7 @@ test('AI_MODELS / AI_PROVIDERS registry shape', () => {
   assert.equal(AI_MODELS.claude[0].id, 'claude-sonnet-4-6');
   assert.deepEqual(
     AI_MODELS.openai.map((m) => m.id),
-    ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']
+    ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']
   );
 });
 

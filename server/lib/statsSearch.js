@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { recordUsage } from './aiUsage.js';
 import { defaultModelFor, validateProviderModel } from './aiProvider.js';
 import { parseReferenceUrl, extractDomain, classifySource, COMPETITOR_BLOCKLIST } from '../pseo/sourceClassifier.js';
 import { hasNonLatinScript, toInternationalNumbers } from './englishText.js';
@@ -254,6 +255,7 @@ export async function searchStats({ keyword, topic, country, provider, model, bl
   }
 
   const usage = { inputTokens: response.usage?.input_tokens || 0, outputTokens: response.usage?.output_tokens || 0, searches };
+  recordUsage({ stage: 'stats-research', model: resolvedModel, usage: response.usage, webSearches: searches });
   console.log(
     `${LOG} keyword="${str(keyword)}" model=${resolvedModel} searches=${searches}/${maxUses} sources=${sources.length} citations=${citations.length} ` +
       `searchErrors=${searchErrors.length} proposed=${proposed ? proposed.length : 'unparseable'} kept=${stats.length} dropped=${dropped.length} ` +

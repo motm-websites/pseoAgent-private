@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { generateText } from '../lib/aiProvider.js';
 
 // ============================================================================
@@ -21,6 +22,39 @@ import { generateText } from '../lib/aiProvider.js';
 
 const LOG = '[pseo:knowledge-extraction]';
 const MAX_TOKENS = 8000; // headroom for products/services/faqs/entities lists
+
+// Cost control: a project's company data is the same for every page, so the
+// AI's parsed extraction is kept in memory, keyed by a hash of exactly what
+// the AI is sent (prompt + provider + model + light-model override), and
+// reused for the next page instead of paying for the same call again. Only a
+// successful, parsed response is kept; normalizeKnowledgeBase() still runs
+// fresh every time, so siteProfile-dependent fields stay current. Cleared on
+// restart, and a change to company data changes the key.
+const KB_CACHE_MAX = 200;
+const kbCache = new Map();
+
+function kbCacheKey(prompt, aiConfig) {
+  return createHash('sha256')
+    .update([aiConfig?.provider || '', aiConfig?.model || '', process.env.PSEO_MODEL_LIGHT || '', prompt].join('\u0000'))
+    .digest('hex');
+}
+
+function kbCacheGet(key) {
+  if (!kbCache.has(key)) return undefined;
+  const value = kbCache.get(key);
+  kbCache.delete(key); // refresh recency
+  kbCache.set(key, value);
+  return value;
+}
+
+function kbCacheSet(key, value) {
+  kbCache.set(key, value);
+  while (kbCache.size > KB_CACHE_MAX) kbCache.delete(kbCache.keys().next().value);
+}
+
+export function clearKnowledgeBaseCache() {
+  kbCache.clear();
+}
 
 // ---- field coercion helpers — every field is normalized to its expected
 // shape rather than trusted as-is, so a missing or malformed field from
@@ -213,7 +247,9 @@ function stripCodeFence(text) {
 // project's persisted ai_provider/ai_model, threaded down from
 // getContentForEntry() (publishEntry.js). Omitting it falls back to
 // aiProvider.js's own env-based default.
-export async function extractKnowledgeBase({ companyData, scrapedText, siteProfile, aiConfig }) {
+// `useCache` defaults to on for real calls and off when a test injects
+// generateTextImpl, so existing tests keep seeing one AI call per extraction.
+export async function extractKnowledgeBase({ companyData, scrapedText, siteProfile, aiConfig, useCache = !aiConfig?.generateTextImpl }) {
   const sourceFields = [];
   if (companyData) sourceFields.push('companyData');
   if (scrapedText) sourceFields.push('scrapedText');
@@ -227,6 +263,14 @@ export async function extractKnowledgeBase({ companyData, scrapedText, siteProfi
   }
 
   const prompt = buildExtractionPrompt({ companyData, scrapedText });
+
+  const cacheKey = useCache ? kbCacheKey(prompt, aiConfig) : null;
+  const cached = cacheKey ? kbCacheGet(cacheKey) : undefined;
+  if (cached !== undefined) {
+    const knowledgeBase = normalizeKnowledgeBase(structuredClone(cached), { siteProfile, sourceFields });
+    console.log(`${LOG} reused cached extraction for identical company data (no AI call) — companyName=${knowledgeBase.companyName || 'null'}`);
+    return knowledgeBase;
+  }
 
   // Streaming, not a non-streaming call — same confirmed-necessary reason as
   // every other PSEO AI call (plannerAgent.js/pagePlanner.js/
@@ -253,6 +297,7 @@ export async function extractKnowledgeBase({ companyData, scrapedText, siteProfi
     return emptyKnowledgeBase({ siteProfile, sourceFields, errors: [`Failed to parse extraction response: ${err.message}`] });
   }
 
+  if (cacheKey && parsed && typeof parsed === 'object') kbCacheSet(cacheKey, structuredClone(parsed));
   const knowledgeBase = normalizeKnowledgeBase(parsed, { siteProfile, sourceFields });
   console.log(
     `${LOG} done — companyName=${knowledgeBase.companyName || 'null'} products=${knowledgeBase.products.length} ` +

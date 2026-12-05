@@ -163,11 +163,15 @@ test('writer: stats override "avoid statistics" guidance, and a stat cited earli
   const generateTextImpl = async ({ prompt }) => (prompts.push(prompt), call++ === 0 ? '<p>About 57% sell B2B [S1].</p>' : '<p>ok</p>');
   await writePageContent({ blueprint: BLUEPRINT, companyData: 'Acme', siteProfile: {}, aiConfig: { generateTextImpl }, stats: STATS });
   assert.match(prompts[0], /take priority over any guidance above that says to avoid statistics/);
-  assert.doesNotMatch(prompts[0], /— ALREADY USED earlier on the page/);
+  assert.doesNotMatch(prompts[0], /ALREADY USED earlier on the page/);
   for (const later of prompts.slice(1)) {
-    assert.match(later, /\[S1\] 57% — MSMEs selling mainly B2B \(2025-03-01\) — ALREADY USED earlier on the page, do not use again/);
-    assert.doesNotMatch(later, /\[S2\][^\n]*ALREADY USED/);
+    assert.match(later, /Statistics ALREADY USED earlier on the page \(do not use these again\): \[S1\]\n/);
+    assert.doesNotMatch(later, /ALREADY USED[^\n]*\[S2\]/);
   }
+  // Prompt caching: every writing call of the page starts with the same prefix.
+  const prefixOf = (p) => p.slice(0, p.indexOf('TASK FOR THIS CALL'));
+  assert.ok(prefixOf(prompts[0]).includes('[S1] 57% — MSMEs selling mainly B2B (2025-03-01)'));
+  for (const later of prompts.slice(1)) assert.equal(prefixOf(later), prefixOf(prompts[0]));
 });
 
 test('writer: stats the planner assigned to a section are mandatory in that section only', async () => {
