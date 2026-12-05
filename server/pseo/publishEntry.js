@@ -1,5 +1,6 @@
 import { supabase } from '../lib/supabase.js';
 import { withPageUsage } from '../lib/aiUsage.js';
+import { toPublishedPages, selectRelatedPages } from './relatedPages.js';
 import { readSiteProfile } from './readSite.js';
 import { researchCompetitors, searchReferenceCandidates } from './competitorResearch.js';
 import { buildCitableSources, selectTopReferences, referenceSearchQueries, MAX_REFERENCES } from './sourceClassifier.js';
@@ -112,6 +113,10 @@ export function buildAiConfig(project) {
 export async function getContentForEntry({ project, entry, regenerate, logTag, revisionNotes, shouldStop = () => isStopRequested(project.id), creditKey = null, chargeCredits = true, reuseStats }) {
   const aiConfig = buildAiConfig(project);
   const siteProfile = await readSiteProfile(project);
+  // The site's own published PSEO pages: extra internal-link targets for the
+  // planner/writer/validator (relatedPages.js linkablePages()) and the source
+  // of the "Related pages" section. A plain Supabase read, no AI.
+  siteProfile.publishedPages = await loadPublishedPagesForLinking(project.id, entry.id);
   const wordCountTarget = resolveWordCountTarget(effectiveWordCountTarget(entry, project));
 
   const imageCount = resolveImageCount(project);
@@ -128,7 +133,8 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     // seoValidation.js's entity-level checks that depend on it simply don't
     // run, same "where applicable" degradation as everywhere else.
     const companyData = await loadCompanyData(project.id);
-    const withImages = await reconcileSavedImages({ project, entry, content: entry.generated_content, imageCount, aiConfig, companyData, logTag });
+    const savedContent = withRelatedPages(entry.generated_content, entry, siteProfile);
+    const withImages = await reconcileSavedImages({ project, entry, content: savedContent, imageCount, aiConfig, companyData, logTag });
     const content = await reconcileSavedInteractiveCta({ project, entry, content: withImages, siteProfile, aiConfig, companyData, logTag });
     return {
       siteProfile,
@@ -211,6 +217,7 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     // OpenAI's prompt cache is routed to the same place for all of them.
     const writerAiConfig = { ...aiConfig, cacheKey: `pseo-entry-${entry.id}` };
     const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig: writerAiConfig, shouldStop, resourceMap: project.resource_map, wordCountTarget, stats });
+    content.relatedPages = selectRelatedPages({ keyword: entry.keyword, title: blueprint?.metaTitle, publishedPages: siteProfile.publishedPages });
     if (Array.isArray(stats)) {
       content.stats = stats;
       // Chart SPECS only (which stats, where) — drawn from content.stats at publish time.
@@ -357,6 +364,33 @@ async function reconcileSavedImages({ project, entry, content, imageCount, aiCon
   const { error } = await supabase.from('lpb_pseo_entries').update({ generated_content: next }).eq('id', entry.id);
   if (error) console.error(`${logTag} saving reconciled images failed:`, error);
   return next;
+}
+
+// Published pages of this project (except this entry) as internal-link
+// targets, newest first. Never throws: a failed read means no extra targets.
+async function loadPublishedPagesForLinking(projectId, excludeEntryId) {
+  try {
+    const { data, error } = await supabase
+      .from('lpb_pseo_entries')
+      .select('id, keyword, page_path, live_url, published_at, title:generated_content->meta->>title')
+      .eq('project_id', projectId)
+      .eq('status', 'published')
+      .order('published_at', { ascending: false, nullsFirst: false })
+      .limit(200);
+    if (error) throw error;
+    return toPublishedPages(data, excludeEntryId);
+  } catch (err) {
+    console.error('[pseo:related-pages] loading published pages failed — continuing without them:', err?.message || err);
+    return [];
+  }
+}
+
+// Saved content made before the Related pages section existed gets one at
+// publish time (in memory, from the same published-pages list); content that
+// already has the field is left exactly as saved.
+function withRelatedPages(content, entry, siteProfile) {
+  if (!content || content.relatedPages !== undefined) return content;
+  return { ...content, relatedPages: selectRelatedPages({ keyword: entry.keyword, title: content.meta?.title, publishedPages: siteProfile.publishedPages }) };
 }
 
 // Fetches every OTHER published/scheduled entry for this project, shaped for

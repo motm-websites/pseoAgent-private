@@ -1,4 +1,5 @@
 import { generateText } from '../lib/aiProvider.js';
+import { linkablePages } from './relatedPages.js';
 
 const LOG = '[pseo:page-planner]';
 
@@ -20,7 +21,7 @@ function formatExistingPages(existingPages) {
   if (!Array.isArray(existingPages) || !existingPages.length) {
     return 'None found — treat "/" (homepage) as the only guaranteed internal link target.';
   }
-  return existingPages.map((p) => `- ${p.path} — "${p.title}"`).join('\n');
+  return existingPages.map((p) => `- ${p.path} — "${p.title}"${p.kind === 'article' ? ' (an article already published on this site; link to it where the topic genuinely overlaps)' : ''}`).join('\n');
 }
 
 // Resource-Based CTA feature, Phase 2. `resourceMap` is the project's
@@ -128,7 +129,7 @@ Company data:
 ${companyData || 'None provided'}${formatStatsForPlanner(stats)}
 
 Existing pages on this site (for internal linking — link to these where relevant, plus always consider "/" the homepage):
-${formatExistingPages(siteProfile?.existingPages)}
+${formatExistingPages(linkablePages(siteProfile))}
 
 Competitor research for this keyword:
 ${formatCompetitorInsights(competitorInsights)}

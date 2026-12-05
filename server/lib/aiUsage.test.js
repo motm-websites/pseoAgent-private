@@ -112,3 +112,98 @@ test('stage routing never touches the Claude path', async () => {
     process.env = saved;
   }
 });
+
+function fakeResponsesClient({ deltas = ['Hi'], usage, capture } = {}) {
+  return {
+    chat: { completions: { create: async () => assert.fail('Chat Completions must not be used when cacheParts are given') } },
+    responses: {
+      create: async (params) => {
+        capture?.(params);
+        return {
+          async *[Symbol.asyncIterator]() {
+            for (const delta of deltas) yield { type: 'response.output_text.delta', delta };
+            yield { type: 'response.completed', response: { usage } };
+          },
+        };
+      },
+    },
+  };
+}
+
+test('cacheParts: uses the Responses API with explicit breakpoints after each reusable part, implicit off, and records usage', async () => {
+  let params;
+  let tally;
+  const openaiClient = fakeResponsesClient({
+    deltas: ['<p>', 'ok</p>'],
+    usage: { input_tokens: 2000, output_tokens: 100, input_tokens_details: { cached_tokens: 1500, cache_write_tokens: 0 }, output_tokens_details: { reasoning_tokens: 10 } },
+    capture: (p) => (params = p),
+  });
+  const parts = ['SHARED PREFIX\n', 'SECTION RULES', '\n\nLength budget for THIS section: 200'];
+  const text = await withPageUsage('t', async () => {
+    const out = await generateText({ prompt: parts.join(''), cacheParts: parts, maxTokens: 50, provider: 'openai', model: 'gpt-6.1-terra', stage: 'content-writing', openaiClient, cacheKey: 'pseo-entry-1' });
+    tally = currentPageUsage();
+    return out;
+  });
+  assert.equal(text, '<p>ok</p>');
+  assert.deepEqual(params.prompt_cache_options, { mode: 'explicit' });
+  assert.equal(params.max_output_tokens, 50);
+  assert.equal(params.store, false);
+  const content = params.input[0].content;
+  assert.deepEqual(content.map((c) => c.text), parts, 'same text, split into parts');
+  assert.deepEqual(content.map((c) => Boolean(c.prompt_cache_breakpoint)), [true, true, false]);
+  assert.equal(tally.cachedTokens, 1500);
+});
+
+test('cacheParts that do not add up to the prompt fall back to Chat Completions', async () => {
+  let used = null;
+  const openaiClient = {
+    chat: { completions: { create: async () => ((used = 'chat'), { async *[Symbol.asyncIterator]() { yield { choices: [{ delta: { content: 'x' } }] }; } }) } },
+    responses: { create: async () => assert.fail('must not use Responses') },
+  };
+  await generateText({ prompt: 'abc', cacheParts: ['a', 'X'], maxTokens: 5, provider: 'openai', model: 'gpt-6.1-terra', openaiClient });
+  assert.equal(used, 'chat');
+});
+
+test('cacheParts: a rejected Responses call falls back to Chat Completions so the page is still written', async () => {
+  const openaiClient = {
+    responses: { create: async () => { throw new Error('400 Unknown parameter: prompt_cache_options'); } },
+    chat: { completions: { create: async () => ({ async *[Symbol.asyncIterator]() { yield { choices: [{ delta: { content: 'fallback' } }] }; } }) } },
+  };
+  const parts = ['A\n', 'B'];
+  const out = await generateText({ prompt: 'A\nB', cacheParts: parts, maxTokens: 5, provider: 'openai', model: 'gpt-6.1-terra', openaiClient });
+  assert.equal(out, 'fallback');
+});
+
+test('Flex: page-generation stages are sent at service_tier=flex only when PSEO_SERVICE_TIER=flex, and cost half', async () => {
+  const { resolveServiceTier } = await import('./aiProvider.js');
+  assert.equal(resolveServiceTier('content-writing', {}), null);
+  assert.equal(resolveServiceTier('content-writing', { PSEO_SERVICE_TIER: 'flex' }), 'flex');
+  assert.equal(resolveServiceTier('keyword-planning', { PSEO_SERVICE_TIER: 'flex' }), null, 'interactive stage never flex');
+  const u = { inputTokens: 1_000_000, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, reasoningTokens: 0 };
+  assert.equal(costUsd('gpt-6.1-terra', u, { serviceTier: 'flex' }), 0.5);
+});
+
+test('Flex: a 429 (no capacity) is retried once at the standard tier', async () => {
+  const saved = process.env.PSEO_SERVICE_TIER;
+  process.env.PSEO_SERVICE_TIER = 'flex';
+  try {
+    const tiers = [];
+    const openaiClient = {
+      chat: {
+        completions: {
+          create: async (p) => {
+            tiers.push(p.service_tier ?? 'standard');
+            if (p.service_tier === 'flex') throw Object.assign(new Error('Resource unavailable'), { status: 429 });
+            return { async *[Symbol.asyncIterator]() { yield { choices: [{ delta: { content: 'ok' } }] }; } };
+          },
+        },
+      },
+    };
+    const out = await generateText({ prompt: 'p', maxTokens: 5, provider: 'openai', model: 'gpt-6.1-terra', stage: 'content-writing', openaiClient });
+    assert.equal(out, 'ok');
+    assert.deepEqual(tiers, ['flex', 'standard']);
+  } finally {
+    if (saved === undefined) delete process.env.PSEO_SERVICE_TIER;
+    else process.env.PSEO_SERVICE_TIER = saved;
+  }
+});

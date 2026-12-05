@@ -30,6 +30,7 @@
 // ============================================================================
 
 import { numbersIn } from '../lib/statsVerify.js';
+import { linkablePages } from './relatedPages.js';
 import { toInternationalNumbers } from '../lib/englishText.js';
 
 const LOG = '[pseo:seo-validation]';
@@ -482,7 +483,7 @@ function validateSeo({ content, blueprint, entry, siteProfile, resourceMap }) {
   }
 
   const internalLinks = Array.isArray(content.internalLinks) ? content.internalLinks : [];
-  const validPaths = new Set(['/', ...(siteProfile?.existingPages || []).map((p) => p.path)]);
+  const validPaths = new Set(['/', ...linkablePages(siteProfile).map((p) => p.path)]);
   if (!internalLinks.length) {
     penalties.push({ message: 'no internal links found', penalty: 10, recommendation: 'Add at least one internal link to a real page on the site.' });
   } else {

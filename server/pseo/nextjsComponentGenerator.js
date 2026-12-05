@@ -9,6 +9,7 @@
 // generated page never imports the site's components itself.
 
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
+import { renderRelatedPagesHtml } from './relatedPages.js';
 import { placeImagesInSections } from './imagePlacement.js';
 import { applyStatCitations, stripStatRefs, renderDataSourcesHtml } from './statCitations.js';
 import { isDefaultPresentation, hasSidebar, buildTocNavHtml, buildSidebarHtml, buildCtaCardHtml, buildFloatingCtaHtml, buildLayoutCss } from './pageLayout.js';
@@ -307,6 +308,8 @@ function buildBody({ content, entry, siteProfile }) {
   // "Data sources" for verified stats (statCitations.js), right after references.
   const dataSourcesHtml = renderDataSourcesHtml(content?.stats);
   if (dataSourcesHtml) lines.push(`<div dangerouslySetInnerHTML={{ __html: ${j(dataSourcesHtml)} }} />`);
+  const relatedPagesHtml = renderRelatedPagesHtml(content?.relatedPages);
+  if (relatedPagesHtml) lines.push(`<div dangerouslySetInnerHTML={{ __html: ${j(relatedPagesHtml)} }} />`);
 
   // Resource CTA — fixed sentence, same as the React/static renderers.
   const resourceCta = content?.resourceCta;
