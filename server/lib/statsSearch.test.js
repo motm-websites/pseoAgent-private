@@ -43,7 +43,7 @@ test('searchStats: drops a stat from a blocked domain even when it is a search s
   assert.equal(calls[0].max_tool_calls, 2);
   assert.deepEqual(calls[0].include, ['web_search_call.action.sources']);
   assert.match(calls[0].instructions, /HARD RULE: never use, open or cite any page on these domains or their subdomains: competitor\.com\./);
-  assert.equal(calls[0].model, 'gpt-5.6-terra');
+  assert.equal(calls[0].model, 'gpt-6.1-terra');
   assert.equal(out.stats.length, 1);
   assert.equal(out.stats[0].id, 's1');
   assert.equal(out.stats[0].value, '38%');
