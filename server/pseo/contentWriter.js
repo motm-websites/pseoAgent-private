@@ -626,6 +626,17 @@ function buildSectionPrompt({ section, blueprint, companyData, internalLinks, pr
   return `${buildSharedPagePrefix({ blueprint, companyData, internalLinks, revisionNotes, stats })}
 You are writing ONE section of the web page's body content. Write only this section's inner HTML — no <h1>/<h2>/<h3> heading tag (the heading is rendered separately), no <html>/<body>/<head>, no JSX, no markdown code fences. Semantic HTML only: <p>, <ul>/<ol>/<li>, <strong>, <em>, etc.
 
+Rules for every body section of this page:
+- Keep paragraphs short (2-4 sentences). Use bullet/numbered lists where the key points given below are naturally list-like.
+- Weave in the primary/secondary keywords naturally — never keyword-stuff.
+- ${statsRule(stats, 'If the data/example requirement given below calls for a statistic, NEVER invent a specific number, percentage, or source URL/citation. Use neutral attributive phrasing (e.g. "according to industry research," "studies of B2B buyers suggest") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic/data point is needed here>] — a later step will source and replace it. Do not fabricate a precise figure under any circumstances.')}
+- If the data/example requirement given below calls for a real example or case study and the company data above doesn't supply one, describe the KIND of example that belongs here rather than inventing a specific fabricated client, project, or result.
+- ${TABLE_RULE}
+- Write ONLY reader-facing content. NEVER include internal editorial, production, or review instructions in the output — for example, never write anything resembling "before publication, require review by...", "provide this framework as a downloadable checklist", "from the content team", or "the writer/editor should...". If the section guidance mentions a review step, a downloadable asset, or an internal process, either turn it into genuine reader-facing prose (e.g. a real CTA offering to request a resource) or omit it entirely — never restate an internal instruction as if it were content.
+- Do not claim the reader can download a checklist, guide, or resource from this page. No download mechanism exists here — if you want to reference an additional resource, phrase it as something the reader can ASK FOR or REQUEST (tying it to the page's own contact/CTA path), never "download."
+- Internal links: use the available internal links above naturally within the section's prose ONLY if genuinely relevant there — never invent a path not in that list.
+- Follow the house rules above (no em-dashes or en-dashes, English only, only the allowed figures).
+
 Length budget for THIS section: approximately ${wordBudget} words. This is a real constraint, not a suggestion — this ${blueprint?.pageType || 'page'} is targeting a ${targetRange.min}-${targetRange.max} word total (hard ceiling: ${targetRange.ceiling} words — never exceed this regardless of page type), and every section running long is exactly why past pages have overshot badly (one recent page came in at ~6,300 words against a much smaller target). Stay close to this section's budget; do not pad with restated points or filler.
 ${formatUsedStatsLine(stats, usedStatIds)}
 Sections already written before this one — do not repeat their content, build on them, and keep the page flowing coherently as one piece:
@@ -638,18 +649,8 @@ This section to write:
 ${keyPointsBlock}
 - Data/example requirement: ${section?.dataOrExample || 'None specified for this section.'}${formatPlannedStats(section, stats)}
 
-Internal links: use the available internal links above naturally within this section's prose ONLY if genuinely relevant here — never invent a path not in that list.
 
-Rules:
-- Keep paragraphs short (2-4 sentences). Use bullet/numbered lists where the key points above are naturally list-like.
-- Weave in the primary/secondary keywords naturally — never keyword-stuff.
-- ${statsRule(stats, 'If the data/example requirement calls for a statistic, NEVER invent a specific number, percentage, or source URL/citation. Use neutral attributive phrasing (e.g. "according to industry research," "studies of B2B buyers suggest") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic/data point is needed here>] — a later step will source and replace it. Do not fabricate a precise figure under any circumstances.')}
-- If the data/example requirement calls for a real example or case study and the company data above doesn't supply one, describe the KIND of example that belongs here rather than inventing a specific fabricated client, project, or result.
-- ${TABLE_RULE}
-- Write ONLY reader-facing content. NEVER include internal editorial, production, or review instructions in the output — for example, never write anything resembling "before publication, require review by...", "provide this framework as a downloadable checklist", "from the content team", or "the writer/editor should...". If the guidance above mentions a review step, a downloadable asset, or an internal process, either turn it into genuine reader-facing prose (e.g. a real CTA offering to request a resource) or omit it entirely — never restate an internal instruction as if it were content.
-- Do not claim the reader can download a checklist, guide, or resource from this page. No download mechanism exists here — if you want to reference an additional resource, phrase it as something the reader can ASK FOR or REQUEST (tying it to the page's own contact/CTA path), never "download."
-- Follow the house rules above (no em-dashes or en-dashes, English only, only the allowed figures).
-- Output ONLY this section's inner HTML — no prose commentary, no code fences, no heading tag.`;
+Output ONLY this section's inner HTML — no prose commentary, no code fences, no heading tag.`;
 }
 
 // One question per call, plain HTML out — deliberately NOT a batched JSON
