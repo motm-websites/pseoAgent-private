@@ -227,6 +227,12 @@ export default function PseoAgentAddPages() {
                 <p className="text-xs text-gray-400 mt-1.5">
                   Pages publish one at a time — each one confirmed live before the next starts.
                 </p>
+                <p className="text-xs text-gray-500 mt-1.5">
+                  Need more than {MAX_PAGES}?{' '}
+                  <Link to={`/projects/${projectId}/automated-pages`} className="text-accent hover:text-accent-hover font-medium">
+                    Use Automated pages
+                  </Link>
+                </p>
               </div>
 
               {status === 'error' && serverError && <Alert tone="danger">{serverError}</Alert>}

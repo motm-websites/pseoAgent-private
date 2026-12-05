@@ -8,6 +8,7 @@ import Dashboard from './pages/Dashboard.jsx';
 import PseoAgentSetup from './pages/PseoAgentSetup.jsx';
 import PseoAgentSelectWebsite from './pages/PseoAgentSelectWebsite.jsx';
 import PseoAgentAddPages from './pages/PseoAgentAddPages.jsx';
+import PseoAgentAutomatedPages from './pages/PseoAgentAutomatedPages.jsx';
 import PseoAgentReview from './pages/PseoAgentReview.jsx';
 import PseoAgentPreferences from './pages/PseoAgentPreferences.jsx';
 import PseoAgentCredits from './pages/PseoAgentCredits.jsx';
@@ -102,6 +103,14 @@ export default function App() {
           element={
             <RequireAuth>
               <PseoAgentAddPages />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/projects/:id/automated-pages"
+          element={
+            <RequireAuth>
+              <PseoAgentAutomatedPages />
             </RequireAuth>
           }
         />

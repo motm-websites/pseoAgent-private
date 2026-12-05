@@ -10,6 +10,7 @@ import generationsRouter from './routes/generations.js';
 import meRouter from './routes/me.js';
 import creditsRouter from './routes/credits.js';
 import pseoRouter from './pseo/pseoRoutes.js';
+import pseoBulkRouter from './pseo/bulkRoutes.js';
 import domainsRouter, { askHandler } from './routes/domains.js';
 import { handleLeadSubmission, leadsCors, leadsRateLimit } from './routes/leads.js';
 import { handleContactRequest, contactRateLimit } from './routes/contact.js';
@@ -173,6 +174,7 @@ app.use('/api/replit-apps', replitAppsRouter);
 app.use('/api/generations', generationsRouter);
 app.use('/api/me', meRouter);
 app.use('/api/credits', creditsRouter);
+app.use('/api/pseo/bulk', pseoBulkRouter);
 app.use('/api/pseo', pseoRouter);
 app.use('/api/domains', domainsRouter);
 

@@ -112,6 +112,11 @@ export async function resumeInterruptedAutoRuns() {
 // from this set so a project-level Resume naturally picks it back up.
 const SUCCESS_STATUSES = new Set(['live', 'committed', 'verification_failed']);
 
+// lpb_pseo_plans.status of a plan created by "Automated pages" (POST
+// /bulk/start). Free-text column, no schema change: other plans use 'draft'
+// or 'active', and nothing filters plans by status.
+export const BULK_PLAN_STATUS = 'bulk';
+
 async function defaultFetchEntry(id) {
   const { data, error } = await supabase.from('lpb_pseo_entries').select('*').eq('id', id).single();
   if (error) {
@@ -193,13 +198,35 @@ export async function processEntriesSequentially(args) {
   }
 }
 
-async function processEntriesHoldingLocks({ project, entries, logTag, deps = defaultDeps, held }) {
+// `continueOnFailure` ("Automated pages" bulk runs only — see
+// BULK_PLAN_STATUS): a page that fails is left 'failed' (retriable as usual)
+// and the run moves on to the next page instead of stopping. A user Stop and
+// "not enough credits" still stop the run, and so do MAX_CONSECUTIVE_FAILURES
+// failures in a row — that means something bigger is broken (AI key,
+// publishing target), and carrying on would only burn credits.
+export const MAX_CONSECUTIVE_FAILURES = 3;
+
+async function processEntriesHoldingLocks({ project, entries, logTag, deps = defaultDeps, held, continueOnFailure = false }) {
   // Tallied as the loop runs (not re-derived from `entries`, which is stale
   // the moment any status changes) so the final summary line can honestly
   // distinguish "confirmed live" from "committed but never confirmed live" —
   // see the FIX note on the final log line below for why this matters.
   let liveCount = 0;
   let committedCount = 0;
+  let failedCount = 0;
+  let consecutiveFailures = 0;
+  // true → move on to the next page; false → stop the run here.
+  const keepGoingAfterFailure = (progress) => {
+    failedCount++;
+    consecutiveFailures++;
+    if (!continueOnFailure) return false;
+    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      console.log(`${logTag} [${progress}] ${consecutiveFailures} pages failed in a row — stopping the bulk run, something bigger is wrong`);
+      return false;
+    }
+    console.log(`${logTag} [${progress}] page failed — bulk run continues with the next page`);
+    return true;
+  };
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
@@ -268,7 +295,8 @@ async function processEntriesHoldingLocks({ project, entries, logTag, deps = def
       }
       console.error(`${logTag} [${progress}] generation failed — stopping run, later pages will not be generated:`, err);
       await deps.setEntryStatus(freshEntry.id, 'failed', String(err.message || err));
-      return { stopped: true, stoppedAt: i, reason: 'generation-failed' };
+      if (keepGoingAfterFailure(progress)) continue;
+      return { stopped: true, stoppedAt: i, reason: continueOnFailure ? 'too-many-failures' : 'generation-failed', failedCount };
     }
 
     // A stop requested WHILE generation was running can also land here,
@@ -288,7 +316,8 @@ async function processEntriesHoldingLocks({ project, entries, logTag, deps = def
     if (!entryForPublish) {
       console.error(`${logTag} [${progress}] could not re-fetch entry after generation — stopping run`);
       await deps.setEntryStatus(freshEntry.id, 'failed', 'Could not re-fetch entry after generation');
-      return { stopped: true, stoppedAt: i, reason: 'fetch-error-after-generate' };
+      if (keepGoingAfterFailure(progress)) continue;
+      return { stopped: true, stoppedAt: i, reason: continueOnFailure ? 'too-many-failures' : 'fetch-error-after-generate', failedCount };
     }
 
     console.log(`${logTag} [${progress}] publishing — keyword="${entryForPublish.keyword}"`);
@@ -381,9 +410,11 @@ async function processEntriesHoldingLocks({ project, entries, logTag, deps = def
       }
 
       if (finalStatus === 'failed') {
+        if (keepGoingAfterFailure(progress)) continue;
         console.log(`${logTag} [${progress}] page failed — stopping run, later pages will not be generated or published`);
-        return { stopped: true, stoppedAt: i, reason: 'publish-failed' };
+        return { stopped: true, stoppedAt: i, reason: continueOnFailure ? 'too-many-failures' : 'publish-failed', failedCount };
       }
+      consecutiveFailures = 0;
     } catch (err) {
       if (err?.stoppedByUser) {
         console.log(`${logTag} [${progress}] stopped by user during publishing (forced content revision)`);
@@ -392,7 +423,8 @@ async function processEntriesHoldingLocks({ project, entries, logTag, deps = def
       }
       console.error(`${logTag} [${progress}] publish threw — stopping run, later pages will not be generated or published:`, err);
       await deps.setEntryStatus(entryForPublish.id, 'failed', String(err.message || err));
-      return { stopped: true, stoppedAt: i, reason: 'publish-threw' };
+      if (keepGoingAfterFailure(progress)) continue;
+      return { stopped: true, stoppedAt: i, reason: continueOnFailure ? 'too-many-failures' : 'publish-threw', failedCount };
     }
   }
 
@@ -405,6 +437,9 @@ async function processEntriesHoldingLocks({ project, entries, logTag, deps = def
   // actually happened for those pages specifically — a page reported this
   // way is NOT necessarily reachable at its public URL. The summary now says
   // exactly what happened, never a blanket "successful".
+  if (failedCount > 0) {
+    console.log(`${logTag} bulk run finished with ${failedCount} failed page(s) — retry them from the run page`);
+  }
   if (committedCount > 0) {
     console.log(
       `${logTag} complete — ${liveCount} page(s) confirmed live, ${committedCount} page(s) committed (publish succeeded, live verification did not confirm within the timeout) — see each entry's generation_error for the specific reason`
@@ -412,7 +447,7 @@ async function processEntriesHoldingLocks({ project, entries, logTag, deps = def
   } else {
     console.log(`${logTag} complete — all ${liveCount} page(s) confirmed live`);
   }
-  return { stopped: false, stoppedAt: -1, reason: 'complete', liveCount, committedCount };
+  return { stopped: false, stoppedAt: -1, reason: 'complete', liveCount, committedCount, failedCount };
 }
 
 // Starts a FRESH sequential workflow for a project, fire-and-forget — NOT
@@ -605,7 +640,10 @@ export async function runResumeAutoRun({ project, deps = defaultDeps }) {
     return { resumed: false, reason: 'nothing-pending' };
   }
 
-  console.log(`${LOG} resume: processing ${pending.length} pending page(s) of ${allEntries.length} total`);
-  const result = await processEntriesSequentially({ project, entries: pending, logTag: LOG, deps });
+  // Plans created by "Automated pages" keep going past a failed page — on a
+  // fresh start and on every later Resume, since the flag lives on the plan.
+  const continueOnFailure = latestPlan.status === BULK_PLAN_STATUS;
+  console.log(`${LOG} resume: processing ${pending.length} pending page(s) of ${allEntries.length} total${continueOnFailure ? ' (bulk: failed pages are skipped)' : ''}`);
+  const result = await processEntriesSequentially({ project, entries: pending, logTag: LOG, deps, continueOnFailure });
   return { resumed: true, ...result };
 }

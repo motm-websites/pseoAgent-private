@@ -427,6 +427,39 @@ export async function removePseoEntry(entryId) {
 // auto-start — the caller navigates to the run/progress view
 // (/projects/:id) and polls fetchAutoRunStatus() below. Returns
 // { started, kept, discarded } or throws.
+// "Automated pages" (server/pseo/bulkRoutes.js). prepareBulkKeywords()
+// starts a background job (file parse, or AI keyword research when no file)
+// and returns { jobId }; poll getBulkPrepareJob() until status is 'done' or
+// 'failed'. startBulkPages() saves the reviewed list and starts generation.
+export async function prepareBulkKeywords({ projectId, file, count }) {
+  const form = new FormData();
+  form.append('projectId', projectId);
+  if (file) form.append('file', file);
+  if (count) form.append('count', String(count));
+  const res = await fetch(`${API_BASE}/api/pseo/bulk/prepare`, { method: 'POST', headers: await authHeaders(), body: form });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Could not read keywords');
+  return data;
+}
+
+export async function getBulkPrepareJob(jobId) {
+  const res = await fetch(`${API_BASE}/api/pseo/bulk/prepare/${encodeURIComponent(jobId)}`, { headers: await authHeaders() });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Could not check keyword progress');
+  return data;
+}
+
+export async function startBulkPages({ projectId, keywords }) {
+  const res = await fetch(`${API_BASE}/api/pseo/bulk/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId, keywords }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Could not start generating pages');
+  return data;
+}
+
 export async function finalizeKeywordsPseo({ projectId, planId, entryIds }) {
   const res = await fetch(`${API_BASE}/api/pseo/finalize-keywords`, {
     method: 'POST',
