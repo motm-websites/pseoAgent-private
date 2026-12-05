@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { renderRelatedPagesHtml, linkablePages } from './relatedPages.js';
 import { toTitleCase } from './staticPageRenderer.js';
 import { resolveColorExpr } from './themeResolution.js';
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
@@ -141,7 +142,7 @@ function formatDisplayDate(date) {
 // fetchTree()/fetchFileText() duplicated between validate.js and
 // readSite.js).
 function buildValidPathSet(siteProfile) {
-  return new Set(['/', ...(Array.isArray(siteProfile?.existingPages) ? siteProfile.existingPages.map((p) => p.path) : [])]);
+  return new Set(['/', ...linkablePages(siteProfile).map((p) => p.path)]);
 }
 
 // A path-like substring starting with "/" followed by a word character —
@@ -881,7 +882,7 @@ ${references
 
   // "Data sources" for verified stats (statCitations.js) — rendered with the
   // references, so every layout below that places references places it too.
-  const dataSourcesHtml = renderDataSourcesHtml(content?.stats);
+  const dataSourcesHtml = [renderDataSourcesHtml(content?.stats), renderRelatedPagesHtml(content?.relatedPages)].filter(Boolean).join('\n');
   if (dataSourcesHtml) referencesTsx += `${referencesTsx ? '\n' : ''}        <div dangerouslySetInnerHTML={{ __html: ${jsExpr(dataSourcesHtml)} }} />`;
 
   // "On this page" — only worth showing with more than one H2 section (a

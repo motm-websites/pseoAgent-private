@@ -31,6 +31,7 @@ import { sanitizeCapturedHtml } from './websiteSnapshot.js';
 import { renderShellHead, renderShellWrappers, attrsHtml } from './siteShell.js';
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
+import { renderRelatedPagesHtml } from './relatedPages.js';
 import { applyStatCitations, stripStatRefs, renderDataSourcesHtml } from './statCitations.js';
 import { isDefaultPresentation, hasSidebar, makeHeadingIdFactory, buildTocNavHtml, buildSidebarHtml, buildCtaCardHtml, buildFloatingCtaHtml, wrapWithSidebar, buildLayoutCss, THEME_LINE, THEME_WASH } from './pageLayout.js';
 
@@ -430,6 +431,7 @@ export function renderContentBodyHtml(content = {}, { h1Title = null } = {}) {
     buildConclusionHtml(content.conclusion),
     renderReferencesHtml(content.references),
     renderDataSourcesHtml(content.stats),
+    renderRelatedPagesHtml(content.relatedPages),
     buildResourceCtaHtml(content.resourceCta),
     buildCtaHtml(content.cta),
   ]
@@ -477,6 +479,7 @@ function renderWordpressPresentation(content, presentation, h1Html = '') {
     buildConclusionHtml(content.conclusion),
     renderReferencesHtml(content.references),
     renderDataSourcesHtml(content.stats),
+    renderRelatedPagesHtml(content.relatedPages),
     buildResourceCtaHtml(content.resourceCta),
     endCta,
   ]
@@ -701,7 +704,7 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
   // chrome-wrapped branch and the fallback-generic branch both reuse this
   // one value, same as ctaHtml/conclusionHtml above).
   let resourceCtaHtml = buildResourceCtaHtml(content.resourceCta);
-  let referencesHtml = [renderReferencesHtml(content.references), renderDataSourcesHtml(content.stats)].filter(Boolean).join('\n');
+  let referencesHtml = [renderReferencesHtml(content.references), renderDataSourcesHtml(content.stats), renderRelatedPagesHtml(content.relatedPages)].filter(Boolean).join('\n');
   let faqHtml = renderFaqHtml(content.faq);
 
   // Content preferences (TOC / CTA placement) — content.presentation is

@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio';
+import { linkablePages } from './relatedPages.js';
 import { generateText } from '../lib/aiProvider.js';
 import { htmlHasNonLatinScript, toInternationalNumbers } from '../lib/englishText.js';
 import { computeCeiling } from './wordCountTarget.js';
@@ -219,7 +220,7 @@ function extractStatMarkers(html) {
 // validInternalLinks() and normalizeActionPath() check against, so a link
 // can never be "valid" in one place and "invalid" in the other.
 function buildValidPathSet(siteProfile) {
-  return new Set(['/', ...(Array.isArray(siteProfile?.existingPages) ? siteProfile.existingPages.map((p) => p.path) : [])]);
+  return new Set(['/', ...linkablePages(siteProfile).map((p) => p.path)]);
 }
 
 // Defensive use of siteProfile: blueprint.internalLinks was resolved against
