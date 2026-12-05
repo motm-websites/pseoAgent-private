@@ -173,3 +173,37 @@ test('cacheParts: a rejected Responses call falls back to Chat Completions so th
   const out = await generateText({ prompt: 'A\nB', cacheParts: parts, maxTokens: 5, provider: 'openai', model: 'gpt-6.1-terra', openaiClient });
   assert.equal(out, 'fallback');
 });
+
+test('Flex: page-generation stages are sent at service_tier=flex only when PSEO_SERVICE_TIER=flex, and cost half', async () => {
+  const { resolveServiceTier } = await import('./aiProvider.js');
+  assert.equal(resolveServiceTier('content-writing', {}), null);
+  assert.equal(resolveServiceTier('content-writing', { PSEO_SERVICE_TIER: 'flex' }), 'flex');
+  assert.equal(resolveServiceTier('keyword-planning', { PSEO_SERVICE_TIER: 'flex' }), null, 'interactive stage never flex');
+  const u = { inputTokens: 1_000_000, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, reasoningTokens: 0 };
+  assert.equal(costUsd('gpt-6.1-terra', u, { serviceTier: 'flex' }), 0.5);
+});
+
+test('Flex: a 429 (no capacity) is retried once at the standard tier', async () => {
+  const saved = process.env.PSEO_SERVICE_TIER;
+  process.env.PSEO_SERVICE_TIER = 'flex';
+  try {
+    const tiers = [];
+    const openaiClient = {
+      chat: {
+        completions: {
+          create: async (p) => {
+            tiers.push(p.service_tier ?? 'standard');
+            if (p.service_tier === 'flex') throw Object.assign(new Error('Resource unavailable'), { status: 429 });
+            return { async *[Symbol.asyncIterator]() { yield { choices: [{ delta: { content: 'ok' } }] }; } };
+          },
+        },
+      },
+    };
+    const out = await generateText({ prompt: 'p', maxTokens: 5, provider: 'openai', model: 'gpt-6.1-terra', stage: 'content-writing', openaiClient });
+    assert.equal(out, 'ok');
+    assert.deepEqual(tiers, ['flex', 'standard']);
+  } finally {
+    if (saved === undefined) delete process.env.PSEO_SERVICE_TIER;
+    else process.env.PSEO_SERVICE_TIER = saved;
+  }
+});

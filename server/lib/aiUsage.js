@@ -50,13 +50,16 @@ export function normalizeUsage(usage) {
 
 // Input tokens include the cached and cache-written ones, and output tokens
 // include reasoning tokens, so each token is priced exactly once.
-export function costUsd(model, u, { webSearches = 0 } = {}) {
+// Flex (and Batch) tokens bill at half the standard rate.
+const TIER_MULTIPLIER = { flex: 0.5, batch: 0.5 };
+
+export function costUsd(model, u, { webSearches = 0, serviceTier = null } = {}) {
   const price = MODEL_PRICES_USD_PER_1M[model];
   if (!price || !u) return null;
   const uncached = Math.max(u.inputTokens - u.cachedTokens - u.cacheWriteTokens, 0);
   const tokens =
     uncached * price.input + u.cachedTokens * price.cached + u.cacheWriteTokens * price.cacheWrite + u.outputTokens * price.output;
-  return tokens / 1e6 + webSearches * WEB_SEARCH_USD_PER_CALL;
+  return (tokens / 1e6) * (TIER_MULTIPLIER[serviceTier] || 1) + webSearches * WEB_SEARCH_USD_PER_CALL;
 }
 
 const pageScope = new AsyncLocalStorage();
@@ -92,17 +95,17 @@ function formatInr(usd) {
 
 // Logs one call and adds it to the current page tally, if any. Never throws:
 // a logging problem must never fail a page.
-export function recordUsage({ stage, model, usage, webSearches = 0 }) {
+export function recordUsage({ stage, model, usage, webSearches = 0, serviceTier = null }) {
   try {
     const u = normalizeUsage(usage);
     if (!u) {
       console.log(`${LOG} usage stage=${stage} model=${model} unavailable (no usage in response)`);
       return null;
     }
-    const usd = costUsd(model, u, { webSearches });
+    const usd = costUsd(model, u, { webSearches, serviceTier });
     console.log(
       `${LOG} usage stage=${stage} model=${model} in=${u.inputTokens} cached=${u.cachedTokens} cacheWrite=${u.cacheWriteTokens} ` +
-        `out=${u.outputTokens} reasoning=${u.reasoningTokens}${webSearches ? ` webSearches=${webSearches}` : ''} ` +
+        `out=${u.outputTokens} reasoning=${u.reasoningTokens}${webSearches ? ` webSearches=${webSearches}` : ''}${serviceTier && serviceTier !== 'default' ? ` tier=${serviceTier}` : ''} ` +
         `usd=${usd === null ? 'unknown' : usd.toFixed(6)} inr=${usd === null ? 'unknown' : formatInr(usd)}`
     );
     const tally = currentPageUsage();

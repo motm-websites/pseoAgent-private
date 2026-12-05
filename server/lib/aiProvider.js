@@ -145,9 +145,10 @@ async function streamClaude(client, model, prompt, maxTokens, signal, timeoutMs)
   return fullText;
 }
 
-async function streamOpenAI(client, model, prompt, maxTokens, signal, timeoutMs, { stage, reasoningEffort, cacheKey } = {}) {
+async function streamOpenAI(client, model, prompt, maxTokens, signal, timeoutMs, { stage, reasoningEffort, cacheKey, serviceTier } = {}) {
   let fullText = '';
   let usage = null;
+  let billedTier = null;
   try {
     const params = {
       model,
@@ -161,17 +162,27 @@ async function streamOpenAI(client, model, prompt, maxTokens, signal, timeoutMs,
     // Routes calls that share a prompt prefix (every writing call of one
     // page) to the same cache, so the repeated part is billed at the cached rate.
     if (cacheKey) params.prompt_cache_key = cacheKey;
+    if (serviceTier) params.service_tier = serviceTier;
     const stream = await client.chat.completions.create(params, { signal });
     for await (const chunk of stream) {
       const delta = chunk.choices?.[0]?.delta?.content;
       if (delta) fullText += delta;
       if (chunk.usage) usage = chunk.usage;
+      if (chunk.service_tier) billedTier = chunk.service_tier;
     }
   } catch (err) {
-    throw new Error(`OpenAI request failed: ${failureMessage(err, signal, timeoutMs)}`);
+    throw tierAwareError(err, signal, timeoutMs);
   }
-  recordUsage({ stage: stage || 'unspecified', model, usage });
+  recordUsage({ stage: stage || 'unspecified', model, usage, serviceTier: billedTier || serviceTier });
   return fullText;
+}
+
+// Keeps the HTTP status on the wrapped error so a Flex "resource
+// unavailable" (429) can be told apart from a real failure.
+function tierAwareError(err, signal, timeoutMs) {
+  const wrapped = new Error(`OpenAI request failed: ${failureMessage(err, signal, timeoutMs)}`);
+  wrapped.status = err?.status;
+  return wrapped;
 }
 
 // Responses API path, used only when a caller marks reusable prompt parts
@@ -182,9 +193,10 @@ async function streamOpenAI(client, model, prompt, maxTokens, signal, timeoutMs,
 // split into content parts, with an explicit breakpoint after each reusable
 // part (max 3) and implicit breakpoints off, so only the shared prefix is
 // written once and every later call of the page reads it at the cached rate.
-async function streamOpenAIResponses(client, model, cacheParts, maxTokens, signal, timeoutMs, { stage, reasoningEffort, cacheKey } = {}) {
+async function streamOpenAIResponses(client, model, cacheParts, maxTokens, signal, timeoutMs, { stage, reasoningEffort, cacheKey, serviceTier } = {}) {
   let fullText = '';
   let usage = null;
+  let billedTier = null;
   try {
     const breakpoints = cacheParts.length - 1;
     const content = cacheParts.map((text, i) => ({
@@ -202,18 +214,32 @@ async function streamOpenAIResponses(client, model, cacheParts, maxTokens, signa
     };
     if (reasoningEffort) params.reasoning = { effort: reasoningEffort };
     if (cacheKey) params.prompt_cache_key = cacheKey;
+    if (serviceTier) params.service_tier = serviceTier;
     const stream = await client.responses.create(params, { signal });
     for await (const event of stream) {
       if (event.type === 'response.output_text.delta' && event.delta) fullText += event.delta;
-      else if (event.type === 'response.completed' || event.type === 'response.incomplete') usage = event.response?.usage || usage;
+      else if (event.type === 'response.completed' || event.type === 'response.incomplete') {
+        usage = event.response?.usage || usage;
+        billedTier = event.response?.service_tier || billedTier;
+      }
       else if (event.type === 'response.failed') throw new Error(event.response?.error?.message || 'response failed');
       else if (event.type === 'error') throw new Error(event.message || 'stream error');
     }
   } catch (err) {
-    throw new Error(`OpenAI request failed: ${failureMessage(err, signal, timeoutMs)}`);
+    throw tierAwareError(err, signal, timeoutMs);
   }
-  recordUsage({ stage: stage || 'unspecified', model, usage });
+  recordUsage({ stage: stage || 'unspecified', model, usage, serviceTier: billedTier || serviceTier });
   return fullText;
+}
+
+// ---- Flex processing (cost control, opt-in) ----
+// PSEO_SERVICE_TIER=flex sends page-generation calls (the tiered stages
+// below) at OpenAI's Flex rate, half the standard price, in exchange for
+// slower answers. When Flex has no capacity (HTTP 429), the same call is
+// sent again at the standard tier, so a page never fails because of Flex.
+// Interactive stages (keyword planning, input analysis) are never sent at Flex.
+export function resolveServiceTier(stage, env = process.env) {
+  return env.PSEO_SERVICE_TIER === 'flex' && stageTier(stage) ? 'flex' : null;
 }
 
 // ---- Per-stage model and reasoning routing (cost control) ----
@@ -318,28 +344,36 @@ export async function generateText({
 
   const signal = AbortSignal.timeout(timeoutMs);
   if (resolvedProvider === 'openai') {
-    // `cacheParts`: the prompt split into pieces whose concatenation is the
-    // prompt itself; anything else (a mismatch, one piece) uses the normal path.
-    if (Array.isArray(cacheParts) && cacheParts.length > 1 && cacheParts.join('') === prompt) {
+    const serviceTier = resolveServiceTier(stageLabel);
+    if (serviceTier) {
       try {
-        return await streamOpenAIResponses(openaiClient || getOpenAIClient(), resolvedModel, cacheParts, maxTokens, signal, timeoutMs, {
-          stage: stageLabel,
-          reasoningEffort: routing.reasoningEffort,
-          cacheKey,
-        });
+        return await callOpenAI({ openaiClient, resolvedModel, prompt, cacheParts, maxTokens, signal, timeoutMs, stageLabel, routing, cacheKey, serviceTier });
       } catch (err) {
-        // Safety net: if the cached path is ever rejected (e.g. a parameter a
-        // model doesn't accept), the page still gets written the old way.
-        // A timeout is not retried here: it already used the call's budget.
-        if (signal.aborted) throw err;
-        console.warn(`${LOG} stage=${stageLabel} cached (Responses API) call failed — falling back to Chat Completions: ${err.message}`);
+        if (signal.aborted || err.status !== 429) throw err;
+        console.warn(`${LOG} stage=${stageLabel} Flex capacity unavailable (429) — retrying at the standard tier`);
       }
     }
-    return streamOpenAI(openaiClient || getOpenAIClient(), resolvedModel, prompt, maxTokens, signal, timeoutMs, {
-      stage: stageLabel,
-      reasoningEffort: routing.reasoningEffort,
-      cacheKey,
-    });
+    return callOpenAI({ openaiClient, resolvedModel, prompt, cacheParts, maxTokens, signal, timeoutMs, stageLabel, routing, cacheKey, serviceTier: null });
   }
   return streamClaude(anthropicClient || getAnthropicClient(), resolvedModel, prompt, maxTokens, signal, timeoutMs);
+}
+
+async function callOpenAI({ openaiClient, resolvedModel, prompt, cacheParts, maxTokens, signal, timeoutMs, stageLabel, routing, cacheKey, serviceTier }) {
+  const client = openaiClient || getOpenAIClient();
+  const options = { stage: stageLabel, reasoningEffort: routing.reasoningEffort, cacheKey, serviceTier };
+  // `cacheParts`: the prompt split into pieces whose concatenation is the
+  // prompt itself; anything else (a mismatch, one piece) uses the normal path.
+  if (Array.isArray(cacheParts) && cacheParts.length > 1 && cacheParts.join('') === prompt) {
+    try {
+      return await streamOpenAIResponses(client, resolvedModel, cacheParts, maxTokens, signal, timeoutMs, options);
+    } catch (err) {
+      // Safety net: if the cached path is ever rejected (e.g. a parameter a
+      // model doesn't accept), the page still gets written the old way. A
+      // timeout is not retried (it used the call's budget), and a Flex 429
+      // goes back to generateText(), which retries at the standard tier.
+      if (signal.aborted || (serviceTier && err.status === 429)) throw err;
+      console.warn(`${LOG} stage=${stageLabel} cached (Responses API) call failed — falling back to Chat Completions: ${err.message}`);
+    }
+  }
+  return streamOpenAI(client, resolvedModel, prompt, maxTokens, signal, timeoutMs, options);
 }
