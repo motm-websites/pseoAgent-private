@@ -248,3 +248,18 @@ test('validation (stats off): unsupported numbers are still only a scored penalt
   assert.deepEqual(errors, []);
   assert.ok(v.factual.issues.some((i) => i.includes('"64%"')));
 });
+
+test('writer: section prompts split into shared prefix, section rules and per-section tail for prompt caching', async () => {
+  const { splitCacheParts } = await import('./contentWriter.js');
+  const calls = [];
+  const generateTextImpl = async (args) => (calls.push(args), '<p>ok</p>');
+  await writePageContent({ blueprint: BLUEPRINT, companyData: 'Acme Leads, Pune.', siteProfile: {}, aiConfig: { generateTextImpl, cacheKey: 'pseo-entry-x' }, stats: STATS });
+  const section = calls.find((c) => c.stage === 'content-writing');
+  const faq = calls.find((c) => c.stage === 'faq-generation');
+  assert.equal(section.cacheParts.length, 3);
+  assert.equal(section.cacheParts.join(''), section.prompt);
+  assert.equal(faq.cacheParts.length, 2);
+  assert.equal(faq.cacheParts[0], section.cacheParts[0], 'FAQ and section share the same first part');
+  assert.equal(section.cacheKey, 'pseo-entry-x');
+  assert.deepEqual(splitCacheParts('no markers here'), ['no markers here']);
+});

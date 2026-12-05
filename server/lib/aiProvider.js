@@ -174,6 +174,48 @@ async function streamOpenAI(client, model, prompt, maxTokens, signal, timeoutMs,
   return fullText;
 }
 
+// Responses API path, used only when a caller marks reusable prompt parts
+// (`cacheParts`). GPT-5.6+ caches only at breakpoints: Chat Completions puts
+// its one automatic breakpoint at the END of the user message, so every
+// call paid to write its whole prompt and no later call (with a different
+// tail) could ever read it back. Here the prompt is sent as the same text,
+// split into content parts, with an explicit breakpoint after each reusable
+// part (max 3) and implicit breakpoints off, so only the shared prefix is
+// written once and every later call of the page reads it at the cached rate.
+async function streamOpenAIResponses(client, model, cacheParts, maxTokens, signal, timeoutMs, { stage, reasoningEffort, cacheKey } = {}) {
+  let fullText = '';
+  let usage = null;
+  try {
+    const breakpoints = cacheParts.length - 1;
+    const content = cacheParts.map((text, i) => ({
+      type: 'input_text',
+      text,
+      ...(i < breakpoints && i < 3 ? { prompt_cache_breakpoint: { mode: 'explicit' } } : {}),
+    }));
+    const params = {
+      model,
+      max_output_tokens: maxTokens,
+      stream: true,
+      store: false,
+      input: [{ role: 'user', content }],
+      prompt_cache_options: { mode: 'explicit' },
+    };
+    if (reasoningEffort) params.reasoning = { effort: reasoningEffort };
+    if (cacheKey) params.prompt_cache_key = cacheKey;
+    const stream = await client.responses.create(params, { signal });
+    for await (const event of stream) {
+      if (event.type === 'response.output_text.delta' && event.delta) fullText += event.delta;
+      else if (event.type === 'response.completed' || event.type === 'response.incomplete') usage = event.response?.usage || usage;
+      else if (event.type === 'response.failed') throw new Error(event.response?.error?.message || 'response failed');
+      else if (event.type === 'error') throw new Error(event.message || 'stream error');
+    }
+  } catch (err) {
+    throw new Error(`OpenAI request failed: ${failureMessage(err, signal, timeoutMs)}`);
+  }
+  recordUsage({ stage: stage || 'unspecified', model, usage });
+  return fullText;
+}
+
 // ---- Per-stage model and reasoning routing (cost control) ----
 // Lets cheap, low-stakes stages run on a cheaper model, and short writing
 // calls use less hidden reasoning, without touching any project's saved
@@ -251,6 +293,7 @@ export async function generateText({
   openaiClient,
   timeoutMs = AI_CALL_TIMEOUT_MS,
   cacheKey,
+  cacheParts,
 }) {
   const resolvedProvider = provider || (process.env.AI_PROVIDER === 'openai' ? 'openai' : SERVER_DEFAULT_PROVIDER);
 
@@ -275,6 +318,23 @@ export async function generateText({
 
   const signal = AbortSignal.timeout(timeoutMs);
   if (resolvedProvider === 'openai') {
+    // `cacheParts`: the prompt split into pieces whose concatenation is the
+    // prompt itself; anything else (a mismatch, one piece) uses the normal path.
+    if (Array.isArray(cacheParts) && cacheParts.length > 1 && cacheParts.join('') === prompt) {
+      try {
+        return await streamOpenAIResponses(openaiClient || getOpenAIClient(), resolvedModel, cacheParts, maxTokens, signal, timeoutMs, {
+          stage: stageLabel,
+          reasoningEffort: routing.reasoningEffort,
+          cacheKey,
+        });
+      } catch (err) {
+        // Safety net: if the cached path is ever rejected (e.g. a parameter a
+        // model doesn't accept), the page still gets written the old way.
+        // A timeout is not retried here: it already used the call's budget.
+        if (signal.aborted) throw err;
+        console.warn(`${LOG} stage=${stageLabel} cached (Responses API) call failed — falling back to Chat Completions: ${err.message}`);
+      }
+    }
     return streamOpenAI(openaiClient || getOpenAIClient(), resolvedModel, prompt, maxTokens, signal, timeoutMs, {
       stage: stageLabel,
       reasoningEffort: routing.reasoningEffort,

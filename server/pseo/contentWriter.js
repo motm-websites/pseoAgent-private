@@ -162,9 +162,26 @@ function stripEmDashes(text) {
 // response is converted to international format (6.5 crore -> 65 million).
 async function streamClaudeText(prompt, aiConfig, stage, companyData = '') {
   const callAi = aiConfig?.generateTextImpl || generateText;
-  const text = await callAi({ prompt, maxTokens: MAX_TOKENS, provider: aiConfig?.provider, model: aiConfig?.model, stage, cacheKey: aiConfig?.cacheKey });
+  const text = await callAi({ prompt, maxTokens: MAX_TOKENS, provider: aiConfig?.provider, model: aiConfig?.model, stage, cacheKey: aiConfig?.cacheKey, cacheParts: splitCacheParts(prompt) });
   if (htmlHasNonLatinScript(text, { allowedText: companyData })) throw new Error('response contains non-English (non-Latin) text');
   return toInternationalNumbers(text);
+}
+
+// Prompt-cache boundaries (see buildSharedPagePrefix()): after the shared
+// page prefix (every writing call of a page), and for body sections after
+// the section rules too (every section of a page). aiProvider.js puts an
+// explicit cache breakpoint at the end of each part but the last. A prompt
+// without the markers (e.g. a regeneration) comes back as one part.
+const SHARED_PREFIX_END = 'TASK FOR THIS CALL\n';
+const SECTION_RULES_END = '\n\nLength budget for THIS section';
+export function splitCacheParts(prompt) {
+  const text = String(prompt || '');
+  const a = text.indexOf(SHARED_PREFIX_END);
+  if (a < 0) return [text];
+  const cut1 = a + SHARED_PREFIX_END.length;
+  const b = text.indexOf(SECTION_RULES_END, cut1);
+  if (b < 0) return [text.slice(0, cut1), text.slice(cut1)];
+  return [text.slice(0, cut1), text.slice(cut1, b), text.slice(b)];
 }
 
 // One retry, never throws — the caller decides what to do with a failure
