@@ -4,8 +4,23 @@ import { supabase } from '../lib/supabase.js';
 import { createRouter } from '../lib/asyncHandler.js';
 import { buildAiConfig } from './publishEntry.js';
 import { getVerifiedPublishTargets } from './publishTargets.js';
-import { startResumeRun, isAutoRunActive, BULK_PLAN_STATUS } from './autoRunner.js';
+import { startResumeRun, isAutoRunActive, BULK_PLAN_STATUS, DRIP_WAITING_STATUS } from './autoRunner.js';
 import { checkBatchCredits } from '../billing/creditCharge.js';
+import { isAdminUser } from '../lib/admin.js';
+import {
+  MAX_DRIP_KEYWORDS,
+  DRIP_ENABLED,
+  CAMPAIGN_STATUS,
+  validateDripSettings,
+  initialLastRunDate,
+  summarizeCampaign,
+  isCampaignRunning,
+  defaultDeps as dripDeps,
+  pauseCampaign,
+  resumeCampaign,
+  cancelCampaign,
+  runCampaignNow,
+} from './dripCampaigns.js';
 import {
   parseKeywordFile,
   dedupeKeywords,
@@ -30,6 +45,14 @@ import {
 //        → creates a new plan (status 'bulk') with every keyword queued and
 //        starts the existing sequential run (autoRunner), which skips failed
 //        pages for bulk plans.
+//
+//   Daily drip (dripCampaigns.js): the same reviewed list, spread over days.
+//   POST  /drip/start            { projectId, keywords, pagesPerDay, publishHour?, timezone?, startNow? }
+//   GET   /drip/project/:projectId → { campaigns: [summary], schedulerOn }
+//   POST  /drip/:id/pause | /resume | /cancel | /run-now
+//   PATCH /drip/:id              { pagesPerDay?, publishHour?, timezone? }
+//   GET   /drip-admin/upcoming   admin only: running and upcoming batches, to
+//                                time a deploy around them.
 
 const LOG = '[pseo:bulk]';
 const router = createRouter();
@@ -121,10 +144,13 @@ router.post('/prepare', upload.single('file'), async (req, res) => {
       keywords = d.kept;
       removed = d.removed;
       warnings = [...parsed.warnings, ...d.warnings];
-      if (keywords.length > MAX_BULK_KEYWORDS) {
-        tooMany = keywords.length - MAX_BULK_KEYWORDS;
-        keywords = keywords.slice(0, MAX_BULK_KEYWORDS);
-        warnings.unshift(`Your file has more than ${MAX_BULK_KEYWORDS} keywords. Only the first ${MAX_BULK_KEYWORDS} are shown; upload the rest as another batch after this one.`);
+      // A file may hold up to MAX_DRIP_KEYWORDS: "Spread over days" takes
+      // them all; "Generate all now" still takes MAX_BULK_KEYWORDS (the
+      // review screen says so).
+      if (keywords.length > MAX_DRIP_KEYWORDS) {
+        tooMany = keywords.length - MAX_DRIP_KEYWORDS;
+        keywords = keywords.slice(0, MAX_DRIP_KEYWORDS);
+        warnings.unshift(`Your file has more than ${MAX_DRIP_KEYWORDS} keywords. Only the first ${MAX_DRIP_KEYWORDS} are shown; upload the rest as another batch after this one.`);
       }
     } else {
       source = 'research';
@@ -136,7 +162,7 @@ router.post('/prepare', upload.single('file'), async (req, res) => {
     }
     job.step = 'Checking each keyword fits your site';
     const rel = await checkRelevance({ site, items: keywords, aiConfig });
-    job.result = { source, keywords: rel.items, removed, warnings: [...warnings, ...rel.warnings], webSearchUsed, maxKeywords: MAX_BULK_KEYWORDS, tooMany };
+    job.result = { source, keywords: rel.items, removed, warnings: [...warnings, ...rel.warnings], webSearchUsed, maxKeywords: MAX_BULK_KEYWORDS, maxDripKeywords: MAX_DRIP_KEYWORDS, tooMany };
     job.status = 'done';
     job.step = 'Done';
     console.log(`${LOG} prepare done — projectId=${project.id} source=${source} keywords=${rel.items.length} removed=${removed.length}`);
@@ -159,34 +185,33 @@ router.get('/prepare/:jobId', async (req, res) => {
   res.json({ status: job.status, step: job.step, result: job.result, error: job.error });
 });
 
-router.post('/start', async (req, res) => {
-  const { projectId, keywords } = req.body || {};
-  const project = await loadOwnedProject(projectId, req.user.id);
-  if (!project) return res.status(404).json({ error: 'project not found' });
+// Checks shared by "Generate all now" and "Spread over days", then saves the
+// reviewed list as a new 'bulk' plan. Nothing is written until every check
+// passes. → { error: { status, body } } | { plan, rows, removed }
+async function createBulkPlan({ project, userId, keywords, maxKeywords, drip = false, requireIdle = true }) {
+  const validation = validateBulkStartKeywords(keywords, { max: maxKeywords });
+  if (!validation.ok) return { error: { status: 400, body: { error: validation.error } } };
 
-  const validation = validateBulkStartKeywords(keywords);
-  if (!validation.ok) return res.status(400).json({ error: validation.error });
-
-  // Everything below is checked before anything is written.
-  if (isAutoRunActive(project.id)) {
-    return res.status(409).json({ error: 'Pages are already being generated for this project. Wait for that run to finish (or stop it) and try again.' });
+  // A drip campaign that starts tomorrow does not need the project idle now.
+  if (requireIdle && isAutoRunActive(project.id)) {
+    return { error: { status: 409, body: { error: 'Pages are already being generated for this project. Wait for that run to finish (or stop it) and try again.' } } };
   }
 
   const targets = await getVerifiedPublishTargets(project.id);
   if (!targets.length) {
-    return res.status(400).json({ error: 'This project has no connected publishing target yet. Connect one under Connections first, so pages have somewhere to go.' });
+    return { error: { status: 400, body: { error: 'This project has no connected publishing target yet. Connect one under Connections first, so pages have somewhere to go.' } } };
   }
 
   const existing = await loadProjectKeywords(project.id);
   const { kept, removed } = dedupeKeywords(validation.items, existing);
-  if (!kept.length) return res.status(400).json({ error: 'Every keyword is a duplicate of one already in this project.', removed });
+  if (!kept.length) return { error: { status: 400, body: { error: 'Every keyword is a duplicate of one already in this project.', removed } } };
 
   const creditCheck = await checkBatchCredits({ project, pages: kept.length });
   if (creditCheck.needed != null) {
     console.log(`${LOG} credits — ${kept.length} page(s) × ${creditCheck.perPage} = ${creditCheck.needed}, available ${creditCheck.available}${creditCheck.fits ? '' : ` — ${creditCheck.mode === 'enforce' ? 'refused' : 'shadow: would be refused'}`}`);
   }
   if (!creditCheck.ok) {
-    return res.status(402).json({ error: `Not enough credits: ${kept.length} page(s) need ${creditCheck.needed} credits and ${creditCheck.available} are available.`, code: 'insufficient_credits', needed: creditCheck.needed, available: creditCheck.available });
+    return { error: { status: 402, body: { error: `Not enough credits: ${kept.length} page(s) need ${creditCheck.needed} credits and ${creditCheck.available} are available.`, code: 'insufficient_credits', needed: creditCheck.needed, available: creditCheck.available } } };
   }
 
   const { data: latestPlan, error: latestPlanError } = await supabase
@@ -196,37 +221,56 @@ router.post('/start', async (req, res) => {
     .order('month_index', { ascending: false })
     .limit(1)
     .maybeSingle();
-  if (latestPlanError) return res.status(500).json({ error: latestPlanError.message });
+  if (latestPlanError) return { error: { status: 500, body: { error: latestPlanError.message } } };
 
   const { data: plan, error: planError } = await supabase
     .from('lpb_pseo_plans')
-    .insert({ project_id: project.id, user_id: req.user.id, month_index: (latestPlan?.month_index || 0) + 1, status: BULK_PLAN_STATUS })
+    .insert({ project_id: project.id, user_id: userId, month_index: (latestPlan?.month_index || 0) + 1, status: BULK_PLAN_STATUS })
     .select()
     .single();
-  if (planError) return res.status(500).json({ error: planError.message });
+  if (planError) return { error: { status: 500, body: { error: planError.message } } };
 
-  // created_at is the run order (autoRunner sorts by it). One multi-row
-  // insert gives every row the same now(), so each row gets its own
-  // timestamp, 1 ms apart, to keep the user's order.
+  // created_at is the run order (autoRunner and the drip campaign sort by
+  // it). One multi-row insert gives every row the same now(), so each row
+  // gets its own timestamp, 1 ms apart, to keep the user's order. Drip pages
+  // wait as 'pending' / 'drip_waiting' until their day's batch is released.
   const base = Date.now();
   const rows = kept.map((k, i) => ({
     plan_id: plan.id,
     project_id: project.id,
-    user_id: req.user.id,
+    user_id: userId,
     keyword: k.keyword,
     topic: k.topic || null,
     page_type: k.page_type || null,
-    status: 'approved',
-    generation_status: 'queued',
+    status: drip ? 'pending' : 'approved',
+    generation_status: drip ? DRIP_WAITING_STATUS : 'queued',
     created_at: new Date(base + i).toISOString(),
   }));
-  const { error: entriesError } = await supabase.from('lpb_pseo_entries').insert(rows);
-  if (entriesError) {
-    console.error(`${LOG} entry insert failed — removing the empty plan ${plan.id}:`, entriesError);
-    await supabase.from('lpb_pseo_entries').delete().eq('plan_id', plan.id);
-    await supabase.from('lpb_pseo_plans').delete().eq('id', plan.id);
-    return res.status(500).json({ error: entriesError.message });
+  let entriesError = null;
+  for (let i = 0; i < rows.length && !entriesError; i += 500) {
+    ({ error: entriesError } = await supabase.from('lpb_pseo_entries').insert(rows.slice(i, i + 500)));
   }
+  if (entriesError) {
+    console.error(`${LOG} entry insert failed — removing the plan ${plan.id}:`, entriesError);
+    await removePlan(plan.id);
+    return { error: { status: 500, body: { error: entriesError.message } } };
+  }
+  return { plan, rows, removed };
+}
+
+async function removePlan(planId) {
+  await supabase.from('lpb_pseo_entries').delete().eq('plan_id', planId);
+  await supabase.from('lpb_pseo_plans').delete().eq('id', planId);
+}
+
+router.post('/start', async (req, res) => {
+  const { projectId, keywords } = req.body || {};
+  const project = await loadOwnedProject(projectId, req.user.id);
+  if (!project) return res.status(404).json({ error: 'project not found' });
+
+  const created = await createBulkPlan({ project, userId: req.user.id, keywords, maxKeywords: MAX_BULK_KEYWORDS });
+  if (created.error) return res.status(created.error.status).json(created.error.body);
+  const { plan, rows, removed } = created;
 
   const result = startResumeRun({ project });
   console.log(`${LOG} start — projectId=${project.id} planId=${plan.id} pages=${rows.length} removed=${removed.length} started=${result.started}`);
@@ -236,6 +280,120 @@ router.post('/start', async (req, res) => {
     return res.status(409).json({ error: 'Another run started at the same moment. Your keywords are saved: open the run page and click Resume when it finishes.', planId: plan.id, queued: rows.length });
   }
   res.json({ started: true, planId: plan.id, queued: rows.length, removed });
+});
+
+// ---------------------------------------------------------------------------
+// Daily drip
+// ---------------------------------------------------------------------------
+
+const OPEN_STATUSES = [CAMPAIGN_STATUS.active, CAMPAIGN_STATUS.paused];
+
+async function loadOwnedCampaign(id, userId) {
+  const { data, error } = await supabase.from('lpb_pseo_drip_campaigns').select('*').eq('id', id).eq('user_id', userId).maybeSingle();
+  if (error || !data) return null;
+  return data;
+}
+
+async function campaignSummary(campaign) {
+  const entries = await dripDeps.fetchPlanEntries(campaign.plan_id);
+  return summarizeCampaign({ campaign, entries, running: isCampaignRunning(campaign.id) });
+}
+
+router.post('/drip/start', async (req, res) => {
+  const { projectId, keywords, pagesPerDay, publishHour, timezone, startNow } = req.body || {};
+  const project = await loadOwnedProject(projectId, req.user.id);
+  if (!project) return res.status(404).json({ error: 'project not found' });
+
+  const settings = validateDripSettings({ pagesPerDay, publishHour, timezone });
+  if (!settings.ok) return res.status(400).json({ error: settings.error });
+
+  const { data: open, error: openError } = await supabase.from('lpb_pseo_drip_campaigns').select('id').eq('project_id', project.id).in('status', OPEN_STATUSES).limit(1);
+  if (openError) return res.status(500).json({ error: openError.message });
+  if (open?.length) return res.status(409).json({ error: 'This project already has a daily campaign. Cancel it, or wait for it to finish, before starting another.' });
+
+  const created = await createBulkPlan({ project, userId: req.user.id, keywords, maxKeywords: MAX_DRIP_KEYWORDS, drip: true, requireIdle: Boolean(startNow) });
+  if (created.error) return res.status(created.error.status).json(created.error.body);
+  const { plan, rows, removed } = created;
+
+  const { pagesPerDay: perDay, publishHour: hour, timezone: tz } = settings.value;
+  const { data: campaign, error: campaignError } = await supabase
+    .from('lpb_pseo_drip_campaigns')
+    .insert({
+      project_id: project.id,
+      user_id: req.user.id,
+      plan_id: plan.id,
+      pages_per_day: perDay,
+      publish_hour: hour,
+      timezone: tz,
+      status: CAMPAIGN_STATUS.active,
+      total_pages: rows.length,
+      last_run_date: initialLastRunDate({ publishHour: hour, timezone: tz, startNow: Boolean(startNow) }),
+    })
+    .select()
+    .single();
+  if (campaignError) {
+    console.error(`${LOG} drip campaign insert failed — removing the plan ${plan.id}:`, campaignError);
+    await removePlan(plan.id);
+    return res.status(500).json({ error: campaignError.message });
+  }
+
+  let firstBatch = null;
+  if (startNow) {
+    const r = await runCampaignNow(campaign);
+    firstBatch = r.ok ? r.tick : { error: r.error };
+  }
+  console.log(`${LOG} drip start — projectId=${project.id} campaign=${campaign.id} pages=${rows.length} perDay=${perDay} hour=${hour} tz=${tz} startNow=${Boolean(startNow)}`);
+  res.json({ started: true, campaign: await campaignSummary(campaign), removed, firstBatch, schedulerOn: DRIP_ENABLED });
+});
+
+router.get('/drip/project/:projectId', async (req, res) => {
+  const project = await loadOwnedProject(req.params.projectId, req.user.id);
+  if (!project) return res.status(404).json({ error: 'project not found' });
+  const { data, error } = await supabase.from('lpb_pseo_drip_campaigns').select('*').eq('project_id', project.id).order('created_at', { ascending: false }).limit(5);
+  if (error) return res.status(500).json({ error: error.message });
+  const campaigns = [];
+  for (const c of data || []) campaigns.push(await campaignSummary(c));
+  res.json({ campaigns, schedulerOn: DRIP_ENABLED });
+});
+
+const ACTIONS = { pause: pauseCampaign, resume: resumeCampaign, cancel: cancelCampaign, 'run-now': runCampaignNow };
+for (const [name, fn] of Object.entries(ACTIONS)) {
+  router.post(`/drip/:id/${name}`, async (req, res) => {
+    const campaign = await loadOwnedCampaign(req.params.id, req.user.id);
+    if (!campaign) return res.status(404).json({ error: 'campaign not found' });
+    const r = await fn(campaign);
+    console.log(`${LOG} drip ${name} — campaign=${campaign.id} ok=${r.ok}${r.error ? ` error="${r.error}"` : ''}`);
+    if (!r.ok) return res.status(409).json({ error: r.error });
+    res.json({ ok: true, campaign: await campaignSummary(await loadOwnedCampaign(campaign.id, req.user.id)) });
+  });
+}
+
+router.patch('/drip/:id', async (req, res) => {
+  const campaign = await loadOwnedCampaign(req.params.id, req.user.id);
+  if (!campaign) return res.status(404).json({ error: 'campaign not found' });
+  if (!OPEN_STATUSES.includes(campaign.status)) return res.status(409).json({ error: `This campaign is ${campaign.status}.` });
+  const settings = validateDripSettings(req.body || {}, { partial: true });
+  if (!settings.ok) return res.status(400).json({ error: settings.error });
+  const fields = {};
+  if (settings.value.pagesPerDay !== undefined) fields.pages_per_day = settings.value.pagesPerDay;
+  if (settings.value.publishHour !== undefined) fields.publish_hour = settings.value.publishHour;
+  if (settings.value.timezone !== undefined) fields.timezone = settings.value.timezone;
+  if (!Object.keys(fields).length) return res.status(400).json({ error: 'Nothing to change.' });
+  await dripDeps.updateCampaign(campaign.id, fields);
+  console.log(`${LOG} drip settings — campaign=${campaign.id} ${JSON.stringify(fields)}`);
+  res.json({ ok: true, campaign: await campaignSummary(await loadOwnedCampaign(campaign.id, req.user.id)) });
+});
+
+router.get('/drip-admin/upcoming', async (req, res) => {
+  if (!isAdminUser(req.user.id)) return res.status(403).json({ error: 'admin only' });
+  const { data, error } = await supabase.from('lpb_pseo_drip_campaigns').select('*').eq('status', CAMPAIGN_STATUS.active);
+  if (error) return res.status(500).json({ error: error.message });
+  const campaigns = [];
+  for (const c of data || []) {
+    const s = await campaignSummary(c);
+    campaigns.push({ id: s.id, projectId: s.projectId, running: s.running, nextBatch: s.nextBatch, day: s.day, totalDays: s.totalDays });
+  }
+  res.json({ schedulerOn: DRIP_ENABLED, runningNow: campaigns.filter((c) => c.running).length, campaigns });
 });
 
 export default router;

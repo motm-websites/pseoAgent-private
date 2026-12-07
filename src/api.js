@@ -460,6 +460,47 @@ export async function startBulkPages({ projectId, keywords }) {
   return data;
 }
 
+// Daily drip (server/pseo/dripCampaigns.js): the reviewed keyword list is
+// published `pagesPerDay` at a time, once a day at `publishHour` (0-23,
+// local to `timezone`), until it runs out.
+export async function startDripCampaign({ projectId, keywords, pagesPerDay, publishHour, timezone, startNow }) {
+  const res = await fetch(`${API_BASE}/api/pseo/bulk/drip/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId, keywords, pagesPerDay, publishHour, timezone, startNow }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Could not start the daily campaign');
+  return data;
+}
+
+// → { campaigns: [summary], schedulerOn }
+export async function fetchDripCampaigns(projectId) {
+  const res = await fetch(`${API_BASE}/api/pseo/bulk/drip/project/${encodeURIComponent(projectId)}`, { headers: await authHeaders() });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Could not load the daily campaign');
+  return data;
+}
+
+// action: 'pause' | 'resume' | 'cancel' | 'run-now' → { ok, campaign }
+export async function dripCampaignAction(campaignId, action) {
+  const res = await fetch(`${API_BASE}/api/pseo/bulk/drip/${encodeURIComponent(campaignId)}/${action}`, { method: 'POST', headers: await authHeaders() });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Could not update the daily campaign');
+  return data;
+}
+
+export async function updateDripCampaign(campaignId, fields) {
+  const res = await fetch(`${API_BASE}/api/pseo/bulk/drip/${encodeURIComponent(campaignId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify(fields),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Could not update the daily campaign');
+  return data;
+}
+
 export async function finalizeKeywordsPseo({ projectId, planId, entryIds }) {
   const res = await fetch(`${API_BASE}/api/pseo/finalize-keywords`, {
     method: 'POST',
