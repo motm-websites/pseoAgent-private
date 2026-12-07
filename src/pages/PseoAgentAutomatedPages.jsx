@@ -37,7 +37,6 @@ function addDaysLabel(days) {
   d.setDate(d.getDate() + days);
   return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 }
-const RESEARCH_COUNTS = [25, 50, 100, 150, 200];
 const ACCEPT = '.csv,.xlsx,.docx,.txt';
 const POLL_MS = 3000;
 
@@ -45,6 +44,7 @@ const REMOVED_REASON = {
   duplicate: 'exact duplicate of',
   'near-duplicate': 'too similar to',
   'already-in-project': 'already in this project as',
+  'already-on-site': 'your website already has this page:',
 };
 
 let rowSeq = 0;
@@ -71,7 +71,7 @@ export default function PseoAgentAutomatedPages() {
 
   const [step, setStep] = useState('choose'); // choose | preparing | review
   const [file, setFile] = useState(null);
-  const [count, setCount] = useState(100);
+  const [count, setCount] = useState('100');
   const [jobStep, setJobStep] = useState('');
   const [error, setError] = useState('');
 
@@ -120,6 +120,8 @@ export default function PseoAgentAutomatedPages() {
           return;
         }
         setRows((job.result?.keywords || []).map(toRow));
+        // A list too big to make at once starts on "Spread over days".
+        if ((job.result?.keywords || []).length > MAX_KEYWORDS) setMode('drip');
         setRemoved(job.result?.removed || []);
         setWarnings(job.result?.warnings || []);
         setStep('review');
@@ -130,12 +132,15 @@ export default function PseoAgentAutomatedPages() {
     }, POLL_MS);
   }
 
+  const countNum = Math.floor(Number(count));
+  const countValid = Number.isInteger(countNum) && countNum >= 1 && countNum <= MAX_DRIP_KEYWORDS;
+
   async function begin(withFile) {
     setError('');
     setStep('preparing');
     setJobStep(withFile ? 'Reading your file' : 'Researching your site and the web');
     try {
-      const { jobId } = await prepareBulkKeywords({ projectId, file: withFile ? file : null, count: withFile ? undefined : count });
+      const { jobId } = await prepareBulkKeywords({ projectId, file: withFile ? file : null, count: withFile ? undefined : countNum });
       pollJob(jobId);
     } catch (err) {
       setError(err.message);
@@ -234,8 +239,8 @@ export default function PseoAgentAutomatedPages() {
             ) : (
               <p className="text-sm text-gray-500 mb-6 leading-relaxed">
                 Create many pages for <span className="font-medium text-gray-700">{project.company_name}</span>: up to {MAX_KEYWORDS}{' '}
-                at once, or up to {MAX_DRIP_KEYWORDS} spread over days. Upload your own keywords, or let the AI find them. You review
-                the list before anything is generated.
+                at once, or up to {MAX_DRIP_KEYWORDS} spread over days. Upload your own keywords, or let the AI find them. Keywords
+                your website already has a page for are removed, and you review the list before anything is generated.
               </p>
             )}
 
@@ -271,16 +276,17 @@ export default function PseoAgentAutomatedPages() {
                     <h2 className="text-sm font-semibold text-gray-900">No file? Let the AI find keywords</h2>
                   </div>
                   <p className="text-xs text-gray-500 mb-3">It reads your website and searches the web for keywords that fit what you offer. Takes a few minutes.</p>
-                  <div className="max-w-[10rem] mb-3">
-                    <Field as="select" label="How many" value={count} onChange={(e) => setCount(Number(e.target.value))}>
-                      {RESEARCH_COUNTS.map((n) => (
-                        <option key={n} value={n}>
-                          {n}
-                        </option>
-                      ))}
-                    </Field>
+                  <div className="max-w-[10rem] mb-1">
+                    <Field label="How many" type="number" min={1} max={MAX_DRIP_KEYWORDS} step={1} value={count} onChange={(e) => setCount(e.target.value)} />
                   </div>
-                  <Button className="mt-auto" onClick={() => begin(false)} disabled={project === null}>
+                  <p className={`text-xs mb-3 ${countValid ? 'text-gray-400' : 'text-danger'}`}>
+                    {!countValid
+                      ? `Enter a number from 1 to ${MAX_DRIP_KEYWORDS}.`
+                      : countNum > MAX_KEYWORDS
+                        ? `More than ${MAX_KEYWORDS} must be spread over days. Large lists take longer to research.`
+                        : `1 to ${MAX_KEYWORDS} at once, or up to ${MAX_DRIP_KEYWORDS} spread over days.`}
+                  </p>
+                  <Button className="mt-auto" onClick={() => begin(false)} disabled={project === null || !countValid}>
                     Find keywords
                   </Button>
                 </div>
