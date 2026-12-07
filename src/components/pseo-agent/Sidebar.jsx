@@ -1,5 +1,5 @@
 import { Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Activity, Rocket, Globe, ChevronsLeft, ChevronsRight, Sparkles, FilePlus2, Coins } from 'lucide-react';
+import { LayoutDashboard, Activity, Rocket, Globe, ChevronsLeft, ChevronsRight, Sparkles, FilePlus2, Coins, Layers } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth.js';
 
 // The persistent left navigation. Two sections:
@@ -112,6 +112,15 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
                 icon={Activity}
                 label="Agent Activity"
                 active={activeTab === 'activity'}
+                collapsed={collapsed}
+                onClick={onCloseMobile}
+              />
+              {/* Bulk pages and daily drip ("Spread over days"). */}
+              <SidebarLink
+                to={`/projects/${project.id}/automated-pages`}
+                icon={Layers}
+                label="Automated Pages"
+                active={activeTab === 'automated'}
                 collapsed={collapsed}
                 onClick={onCloseMobile}
               />

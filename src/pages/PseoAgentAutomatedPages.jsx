@@ -215,7 +215,7 @@ export default function PseoAgentAutomatedPages() {
   }
 
   return (
-    <PseoAgentLayout project={project} activeTab="activity" showNewLink={false}>
+    <PseoAgentLayout project={project} activeTab="automated" showNewLink={false}>
       <main className="px-4 py-10">
         <div className="max-w-3xl mx-auto">
           <Link to={`/projects/${projectId}`} className="flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-900 mb-5 transition-colors">
