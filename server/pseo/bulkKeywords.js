@@ -498,9 +498,11 @@ Answer with STRICT JSON only: {"scores":[{"n":1,"score":8,"note":"max 12 words, 
 const PAGE_TYPES = new Set(['guide', 'landing', 'blog', 'comparison', 'article']);
 
 // → { ok, error } | { ok, items }
-export function validateBulkStartKeywords(keywords) {
+// `max`: MAX_BULK_KEYWORDS for "Generate all now"; the daily drip passes its
+// own, larger cap (dripCampaigns.js MAX_DRIP_KEYWORDS).
+export function validateBulkStartKeywords(keywords, { max = MAX_BULK_KEYWORDS } = {}) {
   if (!Array.isArray(keywords) || !keywords.length) return { ok: false, error: 'Add at least one keyword.' };
-  if (keywords.length > MAX_BULK_KEYWORDS) return { ok: false, error: `At most ${MAX_BULK_KEYWORDS} keywords per batch (you sent ${keywords.length}).` };
+  if (keywords.length > max) return { ok: false, error: `At most ${max} keywords per batch (you sent ${keywords.length}).` };
   const items = [];
   for (const k of keywords) {
     const keyword = cleanKeyword(typeof k === 'string' ? k : k?.keyword);

@@ -117,6 +117,13 @@ const SUCCESS_STATUSES = new Set(['live', 'committed', 'verification_failed']);
 // or 'active', and nothing filters plans by status.
 export const BULK_PLAN_STATUS = 'bulk';
 
+// generation_status of a daily drip page (dripCampaigns.js) waiting for its
+// day, and of one left over when its campaign was cancelled. Neither is in
+// resumeInterruptedAutoRuns()'s STUCK_STATUSES, so a restart leaves them be.
+export const DRIP_WAITING_STATUS = 'drip_waiting';
+export const DRIP_CANCELLED_STATUS = 'drip_cancelled';
+const NOT_FOR_RESUME_STATUSES = new Set([DRIP_WAITING_STATUS, DRIP_CANCELLED_STATUS]);
+
 async function defaultFetchEntry(id) {
   const { data, error } = await supabase.from('lpb_pseo_entries').select('*').eq('id', id).single();
   if (error) {
@@ -616,6 +623,22 @@ export function startResumeRun({ project, deps = defaultDeps }) {
   return { started: true };
 }
 
+// Runs a given list of pages (a daily drip batch, dripCampaigns.js) through
+// the same sequential engine, under the same one-run-per-project guard, and
+// waits for it to finish. Failed pages are skipped like a bulk run. Returns
+// { started: false } when another run is already active for the project.
+export async function runEntriesExclusive({ project, entries, logTag, continueOnFailure = true, deps = defaultDeps }) {
+  if (activeRuns.has(project.id)) return { started: false, reason: 'already-running' };
+  clearStopRequest(project.id);
+  activeRuns.add(project.id);
+  try {
+    const result = await processEntriesSequentially({ project, entries, logTag, deps, continueOnFailure });
+    return { started: true, ...result };
+  } finally {
+    activeRuns.delete(project.id);
+  }
+}
+
 // Resumes from the FIRST entry (in original creation order) that has not
 // already reached a successful terminal state — never restarts from page 1,
 // never regenerates or republishes an already-'live'/'committed' page.
@@ -634,7 +657,10 @@ export async function runResumeAutoRun({ project, deps = defaultDeps }) {
   }
 
   const allEntries = await deps.fetchPlanEntries(latestPlan.id);
-  const pending = allEntries.filter((e) => !SUCCESS_STATUSES.has(e.generation_status));
+  // Daily drip pages (dripCampaigns.js) that are waiting for a later day, or
+  // whose campaign was cancelled, are never started by a Resume: only the
+  // drip campaign releases them, a day's batch at a time.
+  const pending = allEntries.filter((e) => !SUCCESS_STATUSES.has(e.generation_status) && !NOT_FOR_RESUME_STATUSES.has(e.generation_status));
   if (!pending.length) {
     console.log(`${LOG} resume: nothing to do — every page already reached a successful terminal state`);
     return { resumed: false, reason: 'nothing-pending' };

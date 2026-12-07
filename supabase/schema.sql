@@ -425,3 +425,34 @@ alter table lpb_pseo_entries add column if not exists site_shell_hash text;
 -- (server/pseo/targetChoice.js): when a project has more than one (e.g. a
 -- GitHub repo and a VPS upload), a re-publish goes through the same one.
 alter table lpb_pseo_entries add column if not exists publish_target_id uuid references lpb_pseo_publish_targets(id) on delete set null;
+
+-- Daily drip publishing (server/pseo/dripCampaigns.js). One row per
+-- campaign: a keyword list saved as a plan whose pages wait at
+-- generation_status 'drip_waiting', released pages_per_day at a time at
+-- publish_hour (local to timezone). Additive only; run once in the Supabase
+-- SQL editor before the server code that uses it ships.
+-- status: active -> paused <-> active -> completed, or cancelled.
+create table if not exists lpb_pseo_drip_campaigns (
+  id uuid primary key default gen_random_uuid(),
+  project_id text not null references lpb_projects(id) on delete cascade,
+  user_id uuid references auth.users(id),
+  plan_id uuid not null references lpb_pseo_plans(id) on delete cascade,
+  pages_per_day int not null,
+  publish_hour int not null default 9,
+  timezone text not null default 'UTC',
+  status text not null default 'active',
+  pause_reason text,
+  total_pages int not null default 0,
+  batches_started int not null default 0,
+  -- local date (in `timezone`) of the last released batch: one batch a day
+  last_run_date date,
+  last_batch_at timestamptz,
+  completed_at timestamptz,
+  cancelled_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists lpb_pseo_drip_campaigns_project_id_idx on lpb_pseo_drip_campaigns(project_id);
+create index if not exists lpb_pseo_drip_campaigns_status_idx on lpb_pseo_drip_campaigns(status);
+-- Server (service role) only, like the credit tables.
+alter table lpb_pseo_drip_campaigns enable row level security;

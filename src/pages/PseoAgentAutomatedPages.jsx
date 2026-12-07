@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, Layers, Upload, Sparkles, Trash2, Plus, Loader2, ChevronDown, ChevronUp } from 'lucide-react';
-import { fetchProjects, prepareBulkKeywords, getBulkPrepareJob, startBulkPages } from '../api.js';
+import { fetchProjects, prepareBulkKeywords, getBulkPrepareJob, startBulkPages, startDripCampaign } from '../api.js';
+import SegmentedControl from '../components/ui/SegmentedControl.jsx';
+import { formatHour } from '../lib/formatHour.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
@@ -17,6 +19,24 @@ import Badge from '../components/ui/Badge.jsx';
 // run (server/pseo/bulkRoutes.js). The normal flows are not changed.
 
 const MAX_KEYWORDS = 200;
+// "Spread over days" (daily drip, server/pseo/dripCampaigns.js): a bigger
+// list, published a set number of pages a day.
+const MAX_DRIP_KEYWORDS = 1000;
+const MAX_PER_DAY = 50;
+const HOURS = Array.from({ length: 24 }, (_, h) => h);
+const BROWSER_TZ = (() => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+})();
+
+function addDaysLabel(days) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
 const RESEARCH_COUNTS = [25, 50, 100, 150, 200];
 const ACCEPT = '.csv,.xlsx,.docx,.txt';
 const POLL_MS = 3000;
@@ -61,6 +81,10 @@ export default function PseoAgentAutomatedPages() {
   const [showRemoved, setShowRemoved] = useState(false);
   const [newKeyword, setNewKeyword] = useState('');
   const [starting, setStarting] = useState(false);
+  const [mode, setMode] = useState('now'); // now | drip
+  const [perDay, setPerDay] = useState(10);
+  const [publishHour, setPublishHour] = useState(9);
+  const [startNow, setStartNow] = useState(true);
 
   const pollRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -135,7 +159,11 @@ export default function PseoAgentAutomatedPages() {
 
   const usable = rows.filter((r) => r.keyword.trim() && !duplicateIds.has(r.rowId));
   const flaggedCount = rows.filter((r) => !r.edited && r.relevance != null && r.relevance < 5).length;
-  const overLimit = usable.length > MAX_KEYWORDS;
+  const limit = mode === 'drip' ? MAX_DRIP_KEYWORDS : MAX_KEYWORDS;
+  const overLimit = usable.length > limit;
+  const perDayNum = Math.min(MAX_PER_DAY, Math.max(1, Math.floor(Number(perDay)) || 1));
+  const perDayValid = Number.isInteger(Number(perDay)) && Number(perDay) >= 1 && Number(perDay) <= MAX_PER_DAY;
+  const totalDays = Math.ceil(usable.length / perDayNum);
 
   function editRow(rowId, keyword) {
     setRows((rs) => rs.map((r) => (r.rowId === rowId ? { ...r, keyword, edited: true, topic: null } : r)));
@@ -157,11 +185,13 @@ export default function PseoAgentAutomatedPages() {
   async function generate() {
     setError('');
     setStarting(true);
+    const keywords = usable.map((r) => ({ keyword: r.keyword.trim(), topic: r.topic || null, page_type: r.page_type || null }));
     try {
-      await startBulkPages({
-        projectId,
-        keywords: usable.map((r) => ({ keyword: r.keyword.trim(), topic: r.topic || null, page_type: r.page_type || null })),
-      });
+      if (mode === 'drip') {
+        await startDripCampaign({ projectId, keywords, pagesPerDay: perDayNum, publishHour, timezone: BROWSER_TZ, startNow });
+      } else {
+        await startBulkPages({ projectId, keywords });
+      }
       navigate(`/projects/${projectId}`);
     } catch (err) {
       setError(err.message);
@@ -203,9 +233,9 @@ export default function PseoAgentAutomatedPages() {
               <Skeleton className="h-4 w-40 mb-6" />
             ) : (
               <p className="text-sm text-gray-500 mb-6 leading-relaxed">
-                Create many pages at once for <span className="font-medium text-gray-700">{project.company_name}</span> (up to{' '}
-                {MAX_KEYWORDS}). Upload your own keywords, or let the AI find them. You review the list before anything is
-                generated.
+                Create many pages for <span className="font-medium text-gray-700">{project.company_name}</span>: up to {MAX_KEYWORDS}{' '}
+                at once, or up to {MAX_DRIP_KEYWORDS} spread over days. Upload your own keywords, or let the AI find them. You review
+                the list before anything is generated.
               </p>
             )}
 
@@ -329,16 +359,72 @@ export default function PseoAgentAutomatedPages() {
                   </Button>
                 </form>
 
+                <div className="mt-5 rounded-xl border border-gray-200 p-4">
+                  <p className="text-sm font-semibold text-gray-900 mb-2">When to publish</p>
+                  <SegmentedControl
+                    value={mode}
+                    onChange={setMode}
+                    disabled={starting}
+                    options={[
+                      { value: 'now', label: 'Generate all now' },
+                      { value: 'drip', label: 'Spread over days' },
+                    ]}
+                  />
+                  {mode === 'drip' && (
+                    <div className="mt-4 space-y-3">
+                      <div className="flex flex-wrap items-end gap-3">
+                        <div className="w-32">
+                          <Field
+                            label="Pages per day"
+                            type="number"
+                            min={1}
+                            max={MAX_PER_DAY}
+                            value={perDay}
+                            onChange={(e) => setPerDay(e.target.value)}
+                          />
+                        </div>
+                        <div className="w-36">
+                          <Field as="select" label="Publish at" value={publishHour} onChange={(e) => setPublishHour(Number(e.target.value))}>
+                            {HOURS.map((h) => (
+                              <option key={h} value={h}>
+                                {formatHour(h)}
+                              </option>
+                            ))}
+                          </Field>
+                        </div>
+                        <p className="text-xs text-gray-500 pb-2">Your time zone: {BROWSER_TZ}</p>
+                      </div>
+                      <label className="flex items-center gap-2 text-sm text-gray-700">
+                        <input type="checkbox" checked={startNow} onChange={(e) => setStartNow(e.target.checked)} className="rounded border-gray-300" />
+                        Make the first day’s pages right away
+                      </label>
+                      {perDayValid && usable.length > 0 ? (
+                        <p className="text-sm text-gray-700">
+                          {usable.length} keywords at {perDayNum} a day ={' '}
+                          <span className="font-semibold">
+                            {totalDays} day{totalDays === 1 ? '' : 's'}
+                          </span>
+                          , last batch around {addDaysLabel(Math.max(0, totalDays - (startNow ? 1 : 0)))}.
+                        </p>
+                      ) : (
+                        !perDayValid && <p className="text-xs text-danger">Pages per day must be a whole number from 1 to {MAX_PER_DAY}.</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 {overLimit && (
                   <Alert tone="danger" className="mt-4">
-                    At most {MAX_KEYWORDS} keywords per batch. Remove {usable.length - MAX_KEYWORDS} to continue.
+                    {mode === 'drip'
+                      ? `At most ${MAX_DRIP_KEYWORDS} keywords per campaign. Remove ${usable.length - MAX_DRIP_KEYWORDS} to continue.`
+                      : `At most ${MAX_KEYWORDS} keywords when generating all at once. Remove ${usable.length - MAX_KEYWORDS}, or choose “Spread over days” (up to ${MAX_DRIP_KEYWORDS}).`}
                   </Alert>
                 )}
 
                 <p className="text-xs text-gray-500 mt-5">
-                  Pages are made one at a time with the same quality checks and publishing as your other pages. 100 pages can take
-                  several hours; you can close this page and follow progress on the workflow page. If a page fails, it is marked
-                  failed and the next one starts.
+                  {mode === 'drip'
+                    ? `Each day at ${formatHour(publishHour)} the next ${perDayNum} keyword${perDayNum === 1 ? ' is' : 's are'} made into pages, one at a time, with the same quality checks and publishing as your other pages, until the list runs out. You can pause, resume or cancel from the workflow page. If a page fails, it is marked failed and the next one starts.`
+                    : 'Pages are made one at a time with the same quality checks and publishing as your other pages. 100 pages can take several hours; you can close this page and follow progress on the workflow page. If a page fails, it is marked failed and the next one starts.'}
                 </p>
 
                 <div className="flex flex-col-reverse sm:flex-row gap-2 mt-4">
@@ -353,8 +439,18 @@ export default function PseoAgentAutomatedPages() {
                   >
                     Start over
                   </Button>
-                  <Button className="sm:flex-1" size="lg" onClick={generate} loading={starting} disabled={starting || !usable.length || overLimit}>
-                    {starting ? 'Starting…' : `Generate ${usable.length} page${usable.length === 1 ? '' : 's'}`}
+                  <Button
+                    className="sm:flex-1"
+                    size="lg"
+                    onClick={generate}
+                    loading={starting}
+                    disabled={starting || !usable.length || overLimit || (mode === 'drip' && !perDayValid)}
+                  >
+                    {starting
+                      ? 'Starting…'
+                      : mode === 'drip'
+                        ? `Publish ${perDayNum} a day for ${totalDays} day${totalDays === 1 ? '' : 's'}`
+                        : `Generate ${usable.length} page${usable.length === 1 ? '' : 's'}`}
                   </Button>
                 </div>
               </div>

@@ -47,6 +47,7 @@ import Modal from '../components/ui/Modal.jsx';
 import ProgressBar from '../components/ui/ProgressBar.jsx';
 import Alert, { InlineError } from '../components/ui/Alert.jsx';
 import { siteDeployState, siteDeployText } from '../lib/siteDeployNote.js';
+import DripCampaignCard from '../components/pseo-agent/DripCampaignCard.jsx';
 
 const POLL_MS = 4000;
 
@@ -89,7 +90,15 @@ const STATUS_META = {
   live: { label: 'Live', tone: 'live', Icon: CheckCircle2 },
   stopped: { label: 'Stopped', tone: 'neutral', Icon: PauseCircle },
   failed: { label: 'Failed', tone: 'failed', Icon: XCircle },
+  // Daily drip (server/pseo/dripCampaigns.js): waiting for its day's batch,
+  // or left over from a cancelled campaign.
+  drip_waiting: { label: 'Scheduled', tone: 'neutral', Icon: Clock },
+  drip_cancelled: { label: 'Not scheduled', tone: 'neutral', Icon: Circle },
 };
+// Daily drip pages that are not part of a run yet: left out of the
+// "interrupted / Resume run" and "complete" checks, and they don't keep the
+// fast polling going (the drip card polls on its own).
+const DRIP_STATUSES = new Set(['drip_waiting', 'drip_cancelled']);
 
 // A 'committed' page whose site is still building it, or whose site deploy
 // failed (server/pseo/siteDeployRun.js): shown as such instead of the vague
@@ -114,7 +123,7 @@ const PREVIEWABLE_STATUSES = new Set([
 // doneCount/isComplete below (see DONE_STATUSES) — 'stopped' must still make
 // the existing "Resume run" affordance appear, which only happens when
 // isComplete is false.
-const TERMINAL_STATUSES = new Set(['committed', 'verification_failed', 'live', 'stopped', 'failed']);
+const TERMINAL_STATUSES = new Set(['committed', 'verification_failed', 'live', 'stopped', 'failed', 'drip_waiting', 'drip_cancelled']);
 // "This page won't move again without a resume/re-publish, AND it's not
 // merely paused" — deliberately excludes 'stopped', so a project sitting at
 // 'stopped' still reads as an incomplete run (stoppedEarly stays true below),
@@ -761,6 +770,10 @@ export default function PseoAgentRun() {
   const [stopError, setStopError] = useState('');
   const timerRef = useRef(null);
   const pollNowRef = useRef(null); // restarts polling after a page is queued
+  // Stable, so DripCampaignCard's polling effect isn't restarted every render.
+  const pollNow = useCallback(() => {
+    if (pollNowRef.current) pollNowRef.current();
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -992,7 +1005,10 @@ export default function PseoAgentRun() {
   const failedCount = entries.filter((e) => e.generation_status === 'failed').length;
 
   const doneCount = entries.filter((e) => DONE_STATUSES.has(e.generation_status)).length;
-  const isComplete = !running && entries.length > 0 && doneCount === entries.length;
+  const scheduledCount = entries.filter((e) => e.generation_status === 'drip_waiting').length;
+  const notScheduledCount = entries.filter((e) => e.generation_status === 'drip_cancelled').length;
+  const runEntryCount = entries.filter((e) => !DRIP_STATUSES.has(e.generation_status)).length;
+  const isComplete = !running && runEntryCount > 0 && doneCount === runEntryCount && scheduledCount === 0;
   // Every page is processed strictly one at a time and a single page's
   // failure never stops the run — so a normal completed run always ends
   // with every entry in a terminal state. If the run isn't currently active
@@ -1000,7 +1016,7 @@ export default function PseoAgentRun() {
   // interrupted (e.g. a server restart) partway through, or the user
   // clicked Stop — either way, Resume run can continue from there without
   // regenerating anything already done.
-  const stoppedEarly = !running && entries.length > 0 && !isComplete;
+  const stoppedEarly = !running && runEntryCount > 0 && doneCount < runEntryCount;
   const stoppedByUserCount = entries.filter((e) => e.generation_status === 'stopped').length;
   const websiteAnalyzed = entries.length > 0 || Boolean(data.plan);
 
@@ -1066,7 +1082,7 @@ export default function PseoAgentRun() {
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <Badge tone={running ? 'running' : isComplete ? 'live' : 'neutral'}>
-                  {running ? 'Running' : isComplete ? 'Complete' : 'Idle'}
+                  {running ? 'Running' : isComplete ? 'Complete' : scheduledCount > 0 ? 'Scheduled' : 'Idle'}
                 </Badge>
                 {running && (
                   <Button variant="danger" size="sm" loading={stoppingRun} onClick={() => handleStop(null)}>
@@ -1099,8 +1115,8 @@ export default function PseoAgentRun() {
               <div className="mt-4">
                 <ProgressBar
                   value={doneCount}
-                  max={entries.length}
-                  label={`${doneCount} of ${entries.length} pages done`}
+                  max={entries.length - notScheduledCount}
+                  label={`${doneCount} of ${entries.length - notScheduledCount} pages done${scheduledCount ? ` · ${scheduledCount} scheduled` : ''}`}
                   sublabel={`${liveCount} live · ${committedCount} committed${failedCount ? ` · ${failedCount} failed` : ''}`}
                 />
               </div>
@@ -1120,6 +1136,8 @@ export default function PseoAgentRun() {
               </div>
             )}
           </Card>
+
+          <DripCampaignCard projectId={projectId} onBatchActivity={pollNow} />
 
           <Card>
             <h2 className="text-sm font-semibold text-gray-900 mb-3">Workflow progress</h2>

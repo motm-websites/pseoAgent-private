@@ -18,6 +18,7 @@ import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
 import { resumeInterruptedAutoRuns } from './pseo/autoRunner.js';
 import { resumePublishQueue } from './pseo/publishQueue.js';
+import { runDripTick, DRIP_ENABLED, DRIP_TICK_MS } from './pseo/dripCampaigns.js';
 import { runScheduledPublishes } from './pseo/scheduler.js';
 import { runLiveRechecks, RECHECK_INTERVAL_MS } from './pseo/liveRecheck.js';
 import { runDomainVerificationSweep } from './lib/domainVerifyJob.js';
@@ -209,7 +210,25 @@ resumeInterruptedPolls().catch((err) => logger.error('Failed to resume interrupt
 resumeInterruptedAutoRuns()
   .catch((err) => logger.error('Failed to resume interrupted PSEO Agent auto-runs:', err?.stack || err))
   .then(() => resumePublishQueue())
-  .catch((err) => logger.error('Failed to resume the PSEO publish queue:', err?.stack || err));
+  .catch((err) => logger.error('Failed to resume the PSEO publish queue:', err?.stack || err))
+  .then(() => startDripTimer());
+
+// Daily drip campaigns (pseo/dripCampaigns.js). Started only after the
+// stranded-page sweep above, so a batch cut off by this restart is already
+// marked "Interrupted" before the first tick picks it up again. Opt-in with
+// PSEO_DRIP_ENABLED=true (on the VPS), like the scheduler below: the local
+// backend shares the production database, and a dev server must never run
+// real campaigns on its own. A user's "Run next batch now" works either way.
+function startDripTimer() {
+  if (!DRIP_ENABLED) {
+    logger.info('[pseo:drip] disabled — set PSEO_DRIP_ENABLED=true (on the VPS) to run daily campaigns');
+    return;
+  }
+  logger.info(`[pseo:drip] enabled — checking daily campaigns every ${DRIP_TICK_MS}ms`);
+  const tick = () => runDripTick().catch((err) => logger.error('[pseo:drip] unhandled error in tick:', err?.stack || err));
+  setTimeout(tick, 60 * 1000).unref();
+  setInterval(tick, DRIP_TICK_MS).unref();
+}
 
 // PSEO auto-publish scheduler (CLAUDE.md §14) — Scheduler only runs when
 // PSEO_SCHEDULER_ENABLED=true — intended for the always-on VPS deployment,
