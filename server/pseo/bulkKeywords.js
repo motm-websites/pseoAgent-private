@@ -23,6 +23,12 @@ const LOG = '[pseo:bulk]';
 
 export const MAX_BULK_KEYWORDS = 200;
 export const RESEARCH_TARGET = 100;
+// AI research can be asked for up to this many (the daily drip's maximum,
+// dripCampaigns.js MAX_DRIP_KEYWORDS); "Generate all now" still takes at most
+// MAX_BULK_KEYWORDS of them.
+export const MAX_RESEARCH_KEYWORDS = 1000;
+// Keywords asked for per AI research round (one web-search request each).
+const RESEARCH_ROUND_SIZE = 150;
 const MAX_KEYWORD_LENGTH = 150;
 const MAX_KEYWORD_WORDS = 15;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -224,12 +230,12 @@ export function keywordTokens(keyword) {
     .map(stem);
 }
 
-function coreTokens(tokens) {
+export function coreTokens(tokens) {
   const core = tokens.filter((t) => !FILLER.has(t));
   return core.length ? core : tokens;
 }
 
-function jaccard(a, b) {
+export function jaccard(a, b) {
   const A = new Set(a);
   const B = new Set(b);
   if (!A.size || !B.size) return 0;
@@ -355,7 +361,7 @@ Rules:
 - Do not use competitor brand names.
 - Mix of intents: services, problems/questions, guides, comparisons, costs, industries or locations served (only if the site shows it serves them).
 - Lowercase, 2 to 8 words, no punctuation except hyphens.
-${avoid.length ? `- Do NOT repeat or rephrase any of these existing keywords:\n${avoid.slice(0, 300).map((k) => `  - ${k}`).join('\n')}` : ''}
+${avoid.length ? `- Do NOT repeat or rephrase any of these existing keywords or pages:\n${avoid.slice(0, 600).map((k) => `  - ${k}`).join('\n')}` : ''}
 
 Answer with STRICT JSON only, no prose, no code fences:
 {"keywords":[{"keyword":"...","topic":"one-line page angle","page_type":"guide|landing|blog|comparison|article","why":"one short sentence on why this fits the company"}]}`;
@@ -425,18 +431,20 @@ async function researchRound({ site, count, avoid, model, responsesImpl, generat
 // site: { companyName, liveUrl, companyData, scrapedText }
 // → { keywords, removed, warnings, webSearchUsed }
 export async function researchKeywords({ site, count = RESEARCH_TARGET, existingKeywords = [], aiConfig, onProgress, responsesImpl = defaultResponses, generateTextImpl = generateText }) {
-  const target = Math.min(Math.max(1, Number(count) || RESEARCH_TARGET), MAX_BULK_KEYWORDS);
+  const target = Math.min(Math.max(1, Math.floor(Number(count)) || RESEARCH_TARGET), MAX_RESEARCH_KEYWORDS);
   const model = resolveOpenAiModel(aiConfig);
   let webSearchUsed = false;
   const all = [];
   const removedAll = [];
-  // Ask for ~20% extra so dedupe still leaves enough; at most 2 top-ups.
-  for (let round = 0; round < 3; round++) {
+  // Ask for ~20% extra so dedupe still leaves enough, at most
+  // RESEARCH_ROUND_SIZE per round, plus 2 top-up rounds.
+  const maxRounds = Math.ceil(target / RESEARCH_ROUND_SIZE) + 2;
+  for (let round = 0; round < maxRounds; round++) {
     const keptSoFar = dedupeKeywords(all, existingKeywords).kept;
     const missing = target - keptSoFar.length;
     if (missing <= 0) break;
     onProgress?.(round === 0 ? 'Researching your site and the web' : `Finding ${missing} more keywords`);
-    const ask = Math.min(MAX_BULK_KEYWORDS, Math.ceil(missing * 1.2) + 5);
+    const ask = Math.min(RESEARCH_ROUND_SIZE, Math.ceil(missing * 1.2) + 5);
     const avoid = [...existingKeywords, ...keptSoFar.map((k) => k.keyword)];
     const { candidates, webSearchUsed: used } = await researchRound({ site, count: ask, avoid, model, responsesImpl, generateTextImpl });
     webSearchUsed = webSearchUsed || used;

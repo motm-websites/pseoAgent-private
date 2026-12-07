@@ -7,6 +7,7 @@ import { getVerifiedPublishTargets } from './publishTargets.js';
 import { startResumeRun, isAutoRunActive, BULK_PLAN_STATUS, DRIP_WAITING_STATUS } from './autoRunner.js';
 import { checkBatchCredits } from '../billing/creditCharge.js';
 import { isAdminUser } from '../lib/admin.js';
+import { listSitePages, removeKeywordsOnSite, sitePagePhrases } from './siteInventory.js';
 import {
   MAX_DRIP_KEYWORDS,
   DRIP_ENABLED,
@@ -28,6 +29,7 @@ import {
   checkRelevance,
   validateBulkStartKeywords,
   MAX_BULK_KEYWORDS,
+  MAX_RESEARCH_KEYWORDS,
   RESEARCH_TARGET,
   SUPPORTED_EXTENSIONS,
 } from './bulkKeywords.js';
@@ -122,7 +124,7 @@ router.post('/prepare', upload.single('file'), async (req, res) => {
     console.log(`${LOG} file parsed — projectId=${project.id} file="${req.file.originalname}" candidates=${parsed.candidates.length}`);
   }
 
-  const count = Math.min(MAX_BULK_KEYWORDS, Math.max(1, Number(req.body?.count) || RESEARCH_TARGET));
+  const count = Math.min(MAX_RESEARCH_KEYWORDS, Math.max(1, Math.floor(Number(req.body?.count)) || RESEARCH_TARGET));
   const job = { id: crypto.randomUUID(), userId: req.user.id, projectId: project.id, status: 'running', step: 'Starting', createdAt: Date.now(), result: null, error: null };
   jobs.set(job.id, job);
   activePrepareByProject.set(project.id, job.id);
@@ -131,6 +133,13 @@ router.post('/prepare', upload.single('file'), async (req, res) => {
     const aiConfig = buildAiConfig(project);
     const site = await loadSiteContext(project);
     const existing = await loadProjectKeywords(project.id);
+    // Pages already on the website (sitemap, or a small crawl), so no
+    // keyword becomes a second page about the same thing.
+    job.step = 'Reading the pages already on your website';
+    const sitePages = await listSitePages(project.source_url || project.live_url).catch((err) => {
+      console.error(`${LOG} site inventory failed — projectId=${project.id}: ${err.message}`);
+      return { pages: [], source: 'none', note: 'Your website could not be read, so keywords were not checked against its existing pages.' };
+    });
     let keywords;
     let removed;
     let warnings;
@@ -154,15 +163,21 @@ router.post('/prepare', upload.single('file'), async (req, res) => {
       }
     } else {
       source = 'research';
-      const r = await researchKeywords({ site, count, existingKeywords: existing, aiConfig, onProgress: (s) => (job.step = s) });
+      const r = await researchKeywords({ site, count, existingKeywords: [...existing, ...sitePagePhrases(sitePages.pages)], aiConfig, onProgress: (s) => (job.step = s) });
       keywords = r.keywords;
       removed = r.removed;
       warnings = r.warnings;
       webSearchUsed = r.webSearchUsed;
     }
+    job.step = 'Checking keywords against your existing pages';
+    const onSite = removeKeywordsOnSite(keywords, sitePages.pages);
+    keywords = onSite.kept;
+    removed = [...removed, ...onSite.removed];
+    if (sitePages.note) warnings.unshift(sitePages.note);
+    else if (onSite.removed.length) warnings.unshift(`${onSite.removed.length} keyword(s) were removed because your website already has a page about them (checked ${sitePages.pages.length} existing pages).`);
     job.step = 'Checking each keyword fits your site';
     const rel = await checkRelevance({ site, items: keywords, aiConfig });
-    job.result = { source, keywords: rel.items, removed, warnings: [...warnings, ...rel.warnings], webSearchUsed, maxKeywords: MAX_BULK_KEYWORDS, maxDripKeywords: MAX_DRIP_KEYWORDS, tooMany };
+    job.result = { source, keywords: rel.items, removed, warnings: [...warnings, ...rel.warnings], webSearchUsed, maxKeywords: MAX_BULK_KEYWORDS, maxDripKeywords: MAX_DRIP_KEYWORDS, tooMany, sitePagesChecked: sitePages.pages.length, sitePagesSource: sitePages.source };
     job.status = 'done';
     job.step = 'Done';
     console.log(`${LOG} prepare done — projectId=${project.id} source=${source} keywords=${rel.items.length} removed=${removed.length}`);
