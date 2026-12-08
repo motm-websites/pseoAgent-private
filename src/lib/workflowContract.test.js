@@ -13,6 +13,8 @@ import { readFileSync } from 'node:fs';
 const read = (p) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const setup = read('src/pages/PseoAgentSetup.jsx');
 const prefs = read('src/pages/PseoAgentPreferences.jsx');
+// The preferences form + save, shared with "Automated pages".
+const prefsForm = read('src/components/pseo-agent/ContentPreferencesForm.jsx');
 const review = read('src/pages/PseoAgentReview.jsx');
 const app = read('src/App.jsx');
 const routes = read('server/pseo/pseoRoutes.js');
@@ -44,9 +46,13 @@ test('Add New Page (existing project): new keyword batch opens Content Preferenc
 test('Content Preferences: route registered; Continue saves then opens keyword review; never starts generation', () => {
   assert.match(app, /path="\/projects\/:id\/preferences"/);
   const cont = between(prefs, 'async function handleContinue()', '\n  }\n');
-  assert.match(cont, /await saveContentPreferences\(projectId, value\)/);
+  // Continue saves (the shared hook's save()), and only then opens the review.
+  assert.match(cont, /await prefs\.save\(\)/);
+  assert.ok(cont.indexOf('prefs.save()') < cont.indexOf('navigate('), 'saved before navigating');
   assert.match(cont, /navigate\(`\/projects\/\$\{projectId\}\/review`, \{ state: location\.state/);
-  assert.doesNotMatch(prefs, /finalizeKeywordsPseo|resumeAutoRunPseo|publishPseoEntry|regeneratePseoEntry/);
+  const save = between(prefsForm, 'async function save()', '\n  }\n');
+  assert.match(save, /await saveContentPreferences\(projectId, value\)/);
+  for (const src of [prefs, prefsForm]) assert.doesNotMatch(src, /finalizeKeywordsPseo|resumeAutoRunPseo|publishPseoEntry|regeneratePseoEntry/);
 });
 
 test('Keyword review: the only page that starts generation (Finalize Keywords); links back to preferences', () => {

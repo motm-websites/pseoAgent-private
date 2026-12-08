@@ -1,15 +1,14 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, FilePlus2, Sparkles, Info } from 'lucide-react';
-import { fetchProjects, fetchAiConfig, updateProjectAiConfig, planNextPseoBatch } from '../api.js';
+import { ArrowLeft, FilePlus2 } from 'lucide-react';
+import { fetchProjects, planNextPseoBatch } from '../api.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
 import Skeleton from '../components/ui/Skeleton.jsx';
 import Alert from '../components/ui/Alert.jsx';
-import SectionLabel from '../components/ui/SectionLabel.jsx';
-import SegmentedControl from '../components/ui/SegmentedControl.jsx';
+import AiModelPicker, { useAiModelChoice } from '../components/pseo-agent/AiModelPicker.jsx';
 
 // Real max enforced server-side (pseoRoutes.js's POST /plans, same clamp as
 // POST /analyze-and-run) — the dropdown never offers a value the backend
@@ -43,53 +42,27 @@ export default function PseoAgentAddPages() {
   const [keywordInput, setKeywordInput] = useState('');
   const [pagesToGenerate, setPagesToGenerate] = useState(5);
 
-  // Pre-filled from the project's own already-saved ai_provider/ai_model
-  // (GET /api/projects already returns these — no new backend field
-  // needed) so the selector shows what will actually be used if the user
-  // changes nothing, not a fresh, possibly-different default.
-  const [aiProviders, setAiProviders] = useState([]);
-  const [aiProvider, setAiProvider] = useState('');
-  const [aiModel, setAiModel] = useState('');
-  const [originalAiProvider, setOriginalAiProvider] = useState('');
-  const [originalAiModel, setOriginalAiModel] = useState('');
+  // Pre-filled from the project's saved ai_provider/ai_model (shared with
+  // "Automated pages", AiModelPicker.jsx).
+  const aiChoice = useAiModelChoice(project);
 
   const [status, setStatus] = useState('idle'); // idle | loading | error
   const [serverError, setServerError] = useState('');
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([fetchProjects(), fetchAiConfig().catch(() => ({ providers: [] }))])
-      .then(([projects, aiConfigResult]) => {
+    fetchProjects()
+      .then((projects) => {
         if (cancelled) return;
         const found = (projects || []).find((p) => p.id === projectId);
-        if (!found) {
-          setLoadError('Project not found.');
-          return;
-        }
-        setProject(found);
-        setAiProviders(aiConfigResult.providers || []);
-        const provider = found.ai_provider || (aiConfigResult.providers || [])[0]?.id || 'openai';
-        const providerEntry = (aiConfigResult.providers || []).find((p) => p.id === provider);
-        const model = found.ai_model || providerEntry?.models?.[0]?.id || '';
-        setAiProvider(provider);
-        setAiModel(model);
-        setOriginalAiProvider(provider);
-        setOriginalAiModel(model);
+        if (!found) setLoadError('Project not found.');
+        else setProject(found);
       })
       .catch((err) => !cancelled && setLoadError(err.message));
     return () => {
       cancelled = true;
     };
   }, [projectId]);
-
-  function handleSelectAiProvider(providerId) {
-    setAiProvider(providerId);
-    const entry = aiProviders.find((p) => p.id === providerId);
-    setAiModel(entry?.models?.[0]?.id || '');
-  }
-  const selectedProviderEntry = aiProviders.find((p) => p.id === aiProvider);
-  const aiProviderOptions = aiProviders.map((p) => ({ value: p.id, label: p.label, dot: p.keyConfigured ? 'bg-emerald-400' : 'bg-gray-300' }));
-  const modelChanged = aiProvider !== originalAiProvider || aiModel !== originalAiModel;
 
   const submitting = status === 'loading';
 
@@ -104,9 +77,7 @@ export default function PseoAgentAddPages() {
       // (PATCH /projects/:id/ai-config), not scoped to just this batch —
       // every future generation for this project uses it too. Only written
       // if the user actually changed the pre-filled selection.
-      if (modelChanged) {
-        await updateProjectAiConfig(projectId, { aiProvider, aiModel });
-      }
+      await aiChoice.save();
 
       const result = await planNextPseoBatch({
         projectId,
@@ -180,34 +151,7 @@ export default function PseoAgentAddPages() {
               />
 
               <div className="border-t border-gray-100 pt-6">
-                <SectionLabel icon={Sparkles}>AI model</SectionLabel>
-                <p className="text-xs text-gray-500 mb-3 -mt-2">Powers keyword planning, research, and content generation.</p>
-                {project === null ? (
-                  <Skeleton className="h-9 w-full" />
-                ) : (
-                  <>
-                    <SegmentedControl options={aiProviderOptions} value={aiProvider} onChange={handleSelectAiProvider} disabled={submitting} />
-                    {selectedProviderEntry?.models?.length > 1 && (
-                      <div className="max-w-xs mt-3">
-                        <Field as="select" label="Model" value={aiModel} onChange={(e) => setAiModel(e.target.value)} disabled={submitting}>
-                          {selectedProviderEntry.models.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.label} — {m.description}
-                            </option>
-                          ))}
-                        </Field>
-                      </div>
-                    )}
-                    {/* Explicit, unmissable notice: this is a permanent,
-                        project-level setting (PATCH /projects/:id/ai-config),
-                        not scoped to just this batch of pages. */}
-                    <p className="flex items-start gap-1.5 text-xs text-amber-700 bg-warning-soft border border-amber-200 rounded-lg px-2.5 py-2 mt-3">
-                      <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                      Changing the model here updates this project's default AI model for all future page generations
-                      too, not just this batch.
-                    </p>
-                  </>
-                )}
+                <AiModelPicker choice={aiChoice} disabled={submitting} />
               </div>
 
               <div className="border-t border-gray-100 pt-6 max-w-[12rem]">

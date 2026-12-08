@@ -456,3 +456,10 @@ create index if not exists lpb_pseo_drip_campaigns_project_id_idx on lpb_pseo_dr
 create index if not exists lpb_pseo_drip_campaigns_status_idx on lpb_pseo_drip_campaigns(status);
 -- Server (service role) only, like the credit tables.
 alter table lpb_pseo_drip_campaigns enable row level security;
+
+-- "Automated pages": the AI model + Content Preferences a batch was started
+-- with (server/pseo/generationOptions.js), so every page of a bulk run or a
+-- daily drip uses them even if the project's settings change later.
+-- { ai_provider, ai_model, content_preferences }; null = use the project's.
+alter table lpb_pseo_plans add column if not exists generation_options jsonb;
+alter table lpb_pseo_drip_campaigns add column if not exists generation_options jsonb;

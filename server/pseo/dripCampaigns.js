@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase.js';
+import { withGenerationOptions } from './generationOptions.js';
 import { runEntriesExclusive, isAutoRunActive, DRIP_WAITING_STATUS, DRIP_CANCELLED_STATUS } from './autoRunner.js';
 import { checkBatchCredits } from '../billing/creditCharge.js';
 import { requestStop } from './runCancellation.js';
@@ -321,7 +322,8 @@ export async function tickCampaign(campaign, { force = false, wait = false, deps
       return plan;
     }
 
-    const project = await deps.fetchProject(campaign.project_id);
+    // The model + preferences snapshotted when the campaign started.
+    const project = withGenerationOptions(await deps.fetchProject(campaign.project_id), campaign.generation_options);
     let toRun = plan.entries;
 
     if (plan.action === 'release') {

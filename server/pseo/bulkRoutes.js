@@ -6,6 +6,7 @@ import { buildAiConfig } from './publishEntry.js';
 import { getVerifiedPublishTargets } from './publishTargets.js';
 import { startResumeRun, isAutoRunActive, BULK_PLAN_STATUS, DRIP_WAITING_STATUS } from './autoRunner.js';
 import { checkBatchCredits } from '../billing/creditCharge.js';
+import { snapshotGenerationOptions, saveGenerationOptions } from './generationOptions.js';
 import { isAdminUser } from '../lib/admin.js';
 import { listSitePages, removeKeywordsOnSite, sitePagePhrases } from './siteInventory.js';
 import {
@@ -244,6 +245,11 @@ async function createBulkPlan({ project, userId, keywords, maxKeywords, drip = f
     .select()
     .single();
   if (planError) return { error: { status: 500, body: { error: planError.message } } };
+  // The model + Content Preferences every page of this batch is made with
+  // (generationOptions.js): what the project has now, saved by the page just
+  // before this request.
+  const options = snapshotGenerationOptions(project);
+  await saveGenerationOptions('lpb_pseo_plans', plan.id, options, { logTag: LOG });
 
   // created_at is the run order (autoRunner and the drip campaign sort by
   // it). One multi-row insert gives every row the same now(), so each row
@@ -270,7 +276,7 @@ async function createBulkPlan({ project, userId, keywords, maxKeywords, drip = f
     await removePlan(plan.id);
     return { error: { status: 500, body: { error: entriesError.message } } };
   }
-  return { plan, rows, removed };
+  return { plan, rows, removed, options };
 }
 
 async function removePlan(planId) {
@@ -328,7 +334,7 @@ router.post('/drip/start', async (req, res) => {
 
   const created = await createBulkPlan({ project, userId: req.user.id, keywords, maxKeywords: MAX_DRIP_KEYWORDS, drip: true, requireIdle: Boolean(startNow) });
   if (created.error) return res.status(created.error.status).json(created.error.body);
-  const { plan, rows, removed } = created;
+  const { plan, rows, removed, options } = created;
 
   const { pagesPerDay: perDay, publishHour: hour, timezone: tz } = settings.value;
   const { data: campaign, error: campaignError } = await supabase
@@ -351,6 +357,9 @@ router.post('/drip/start', async (req, res) => {
     await removePlan(plan.id);
     return res.status(500).json({ error: campaignError.message });
   }
+  // Snapshot at start: every day's batch uses this model + preferences.
+  await saveGenerationOptions('lpb_pseo_drip_campaigns', campaign.id, options, { logTag: LOG });
+  campaign.generation_options = options;
 
   let firstBatch = null;
   if (startNow) {
