@@ -368,6 +368,34 @@ export async function themeShowsPostTitle({ siteUrl, fetchImpl = fetch, useCache
   return value;
 }
 
+// Safety net for any WordPress theme when themeShowsPostTitle() could not
+// tell (a new site with no posts yet, or its REST API/pages unreachable at
+// that moment): after publishing, read the live post once and, if it shows
+// no H1 with the title at all, update the post with the H1 in its body, and
+// remember for this site that the theme hides titles. Never throws; returns
+// true when it added the H1.
+export async function addH1IfMissing({ siteUrl, headers, postId, link, title, content, fetchImpl = fetch, logTag = '[pseo:publish:wordpress-target]' }) {
+  if (!postId || !link || !title) return false;
+  try {
+    const page = await fetchImpl(link, { signal: AbortSignal.timeout(20000) });
+    if (!page.ok) return false;
+    const want = normalizeText(title).toLowerCase();
+    if (visibleH1Texts(await page.text()).some((t) => t && t.includes(want))) return false;
+    const body = JSON.stringify({ content: renderContentBodyHtml(content || {}, { h1Title: title }) });
+    const { res } = await fetchWithAuth(`${apiBase(siteUrl)}/posts/${postId}`, { method: 'POST', headers, body, fetchImpl });
+    if (!res.ok) {
+      console.warn(`${logTag} live post shows no title H1, and adding one failed: HTTP ${res.status}`);
+      return false;
+    }
+    themeTitleCache.set(String(siteUrl).replace(/\/+$/, ''), { at: Date.now(), value: false });
+    console.log(`${logTag} live post showed no title H1 — added it to the post body (theme hides post titles)`);
+    return true;
+  } catch (err) {
+    console.warn(`${logTag} could not check the live post for a title H1: ${err.message}`);
+    return false;
+  }
+}
+
 export async function deployToWordpressTarget({ target, entry, content, fetchImpl = fetch }) {
   const config = target.config || {};
   const password = decryptCredential(target.encrypted_credentials);
@@ -486,6 +514,7 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
   const url = config.pageUrlTemplate ? config.pageUrlTemplate.replace('{slug}', slug) : data.link || null;
   const postId = data.id ?? null;
   const postMessage = existingId ? 'Updated the existing WordPress post.' : 'Created a new WordPress post.';
+  if (showsTitle === null) await addH1IfMissing({ siteUrl, headers, postId, link: data.link, title, content, fetchImpl, logTag: LOG });
 
   if (!Object.keys(rankMathMeta).length) {
     return { success: true, provider: 'wordpress', deploymentId: postId, url, filePath: null, message: postMessage };

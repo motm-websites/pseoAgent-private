@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { themeShowsPostTitle, visibleH1Texts } from './wordpressAdapter.js';
+import { themeShowsPostTitle, visibleH1Texts, addH1IfMissing } from './wordpressAdapter.js';
 import { renderContentBodyHtml } from '../staticPageRenderer.js';
 import { resolvePresentation } from '../pageLayout.js';
 
@@ -47,4 +47,22 @@ test('renderContentBodyHtml with a sidebar TOC layout: the H1 sits above the lay
   assert.equal((html.match(/<h1\b/g) || []).length, 1);
   assert.ok(html.indexOf('<h1') < html.indexOf('<div class="pseo-layout-shell"'));
   assert.ok(html.indexOf('</style>') < html.indexOf('<h1'));
+});
+
+test('addH1IfMissing: adds the H1 when the live post shows none, leaves it alone when the theme shows the title', async () => {
+  const posts = [];
+  const fetchFor = (pageHtml) => async (url, opts = {}) => {
+    if (opts.method === 'POST') {
+      posts.push({ url, body: JSON.parse(opts.body) });
+      return { ok: true, status: 200, json: async () => ({}) };
+    }
+    return { ok: true, text: async () => pageHtml };
+  };
+  const args = { siteUrl: 'https://g.example', headers: {}, postId: 7, link: 'https://g.example/p/', title: 'Warm Leads Vs Cold Leads', content: CONTENT };
+  assert.equal(await addH1IfMissing({ ...args, fetchImpl: fetchFor('<main><h2>First</h2></main>') }), true);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].url, /\/wp-json\/wp\/v2\/posts\/7$/);
+  assert.match(posts[0].body.content, /<h1 class="pseo-title">Warm Leads Vs Cold Leads<\/h1>/);
+  assert.equal(await addH1IfMissing({ ...args, siteUrl: 'https://h.example', fetchImpl: fetchFor('<h1 class="entry-title">Warm Leads Vs Cold Leads</h1>') }), false);
+  assert.equal(posts.length, 1);
 });
