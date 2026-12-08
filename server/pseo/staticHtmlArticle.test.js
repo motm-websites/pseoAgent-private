@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renderStaticHtmlPage, renderContentBodyHtml } from './staticPageRenderer.js';
+import { renderStaticHtmlPage, renderContentBodyHtml, readableLinkColor, styleProseLinks } from './staticPageRenderer.js';
+import { wordpressLinkColor } from './publishers/wordpressAdapter.js';
+import { resolvePresentation } from './pageLayout.js';
 
 // Shapes match a real captured revxforge.com snapshot (websiteSnapshot.js).
 const SITE_PROFILE = {
@@ -101,14 +103,65 @@ test('static: the host footer stays outside the article, so the link colour neve
   assert.ok(html.indexOf('<footer id="site-footer">') > html.indexOf('</main>'));
 });
 
-test('static (no site chrome): the standalone template gets the same spacing with a neutral accent', () => {
+test('static (no site chrome): the standalone template gets the same spacing; links in a readable blue', () => {
   const css = styleOf(page({ siteProfile: null }));
   assert.match(css, /\.pseo-page p \{ margin: 0 0 1\.25rem; max-width: none; color: inherit; \}/);
-  assert.match(css, /\.pseo-page a:not\(\.pseo-cta-button\):not\(\.pseo-resource-cta-button\) \{ color: #27272a;/);
+  assert.match(css, /\.pseo-page a:not\(\.pseo-cta-button\):not\(\.pseo-resource-cta-button\) \{ color: #1d4ed8;/);
 });
 
 test('WordPress body is untouched: no style block, original inline paragraph spacing', () => {
   const body = renderContentBodyHtml(CONTENT);
   assert.doesNotMatch(body, /<style|pseo-generated-content|1\.25rem/);
   assert.match(body, /margin:0 0 0\.85rem !important;/);
+});
+
+// ---- Links must look like links on any theme ----
+
+test('readableLinkColor: the site accent when readable on its background (4.5:1), else a readable blue for that background', () => {
+  assert.equal(readableLinkColor({ accent: '#cd3e2d', background: '#fafaf9' }), '#cd3e2d');
+  assert.equal(readableLinkColor({ accent: 'rgb(205, 62, 45)' }), 'rgb(205, 62, 45)');
+  assert.equal(readableLinkColor({ accent: '#f97316', background: '#ffffff' }), '#1d4ed8', 'orange button colour is too light for text');
+  assert.equal(readableLinkColor({ accent: '#1e293b', background: 'rgb(15, 23, 42)' }), '#93c5fd', 'dark site: a light blue');
+  assert.equal(readableLinkColor({ accent: '#fbbf24', background: '#0b0b0b' }), '#fbbf24', 'a light accent is fine on a dark site');
+  assert.equal(readableLinkColor({ accent: 'oklch(0.6 0.2 30)' }), '#1d4ed8', 'unparseable accent -> blue');
+  assert.equal(readableLinkColor({ accent: '#cd3e2d', background: 'rgba(0, 0, 0, 0)' }), '#cd3e2d', 'transparent background counts as white');
+  assert.equal(readableLinkColor(), '#1d4ed8');
+});
+
+test('static site-wrapped page: links use the readable link colour, not a too-light accent', () => {
+  const light = { externalChrome: { ...SITE_PROFILE.externalChrome, accentColor: '#facc15' } };
+  assert.match(styleOf(page({ siteProfile: light })), /a:not\(\.pseo-cta-button\):not\(\.pseo-resource-cta-button\) \{ color: #1d4ed8; text-decoration: underline;/);
+  assert.match(styleOf(page()), /a:not\(\.pseo-cta-button\):not\(\.pseo-resource-cta-button\) \{ color: #cd3e2d; text-decoration: underline;/);
+});
+
+test('WordPress body: in-body links, references and Related pages carry an inline colour + underline; CTA buttons keep theirs', () => {
+  const body = renderContentBodyHtml({
+    ...CONTENT,
+    relatedPages: [{ title: 'Steel Buyer Leads', path: '/steel-buyer-leads/' }],
+    cta: { headline: 'Talk to us', primaryActionPath: '/contact/', actionLabel: 'Contact' },
+  });
+  const linked = '<a style="color:#1d4ed8;text-decoration:underline;text-underline-offset:2px;"';
+  assert.ok(body.includes(`${linked} href="/benchmarks.html">Revenue Benchmarks</a>`), 'in-body internal link');
+  assert.ok(body.includes(`${linked} href="/steel-buyer-leads/">Steel Buyer Leads</a>`), 'related page');
+  assert.ok(body.includes(`${linked} href="https://www.gartner.com/x"`), 'reference');
+  const button = /<a class="pseo-cta-button" style="([^"]*)"/.exec(body);
+  assert.ok(button && !button[1].includes('underline'), 'the CTA button keeps its own style');
+});
+
+test('WordPress body with a sidebar TOC: TOC links are not restyled, prose links are', () => {
+  const presentation = resolvePresentation({ content_preferences: { toc: { placement: 'left' } } }, 'wordpress', CONTENT);
+  const body = renderContentBodyHtml({ ...CONTENT, presentation }, { linkColor: '#cd3e2d' });
+  assert.match(body, /<nav class="pseo-toc-nav"[^>]*>.*<a href="#/s, 'TOC links unchanged');
+  assert.ok(body.includes('<a style="color:#cd3e2d;text-decoration:underline;text-underline-offset:2px;" href="/benchmarks.html">'));
+});
+
+test('styleProseLinks: only anchors without a style; a colour cannot break out of the attribute', () => {
+  assert.equal(styleProseLinks('<a href="/x">x</a> <a style="color:red" href="/y">y</a>', '#000'), '<a style="color:#000;text-decoration:underline;text-underline-offset:2px;" href="/x">x</a> <a style="color:red" href="/y">y</a>');
+  assert.ok(!styleProseLinks('<a href="/x">x</a>', '#000"><script>').includes('<script>'));
+});
+
+test('wordpressLinkColor: the stored shell accent when readable on its background, else blue; no shell -> blue', () => {
+  assert.equal(wordpressLinkColor({ siteShell: { accentColor: '#0f766e', designTokens: { backgroundColor: '#ffffff' } } }), '#0f766e');
+  assert.equal(wordpressLinkColor({ siteShell: { accentColor: '#fde047' } }), '#1d4ed8');
+  assert.equal(wordpressLinkColor(null), '#1d4ed8');
 });

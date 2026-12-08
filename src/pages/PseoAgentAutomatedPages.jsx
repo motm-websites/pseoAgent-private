@@ -11,12 +11,18 @@ import Button from '../components/ui/Button.jsx';
 import Skeleton from '../components/ui/Skeleton.jsx';
 import Alert from '../components/ui/Alert.jsx';
 import Badge from '../components/ui/Badge.jsx';
+import AiModelPicker, { useAiModelChoice } from '../components/pseo-agent/AiModelPicker.jsx';
+import ContentPreferencesForm, { useContentPreferences, CreditsPerPage } from '../components/pseo-agent/ContentPreferencesForm.jsx';
 
 // "Automated pages": bulk page generation (up to MAX_KEYWORDS in one go,
 // vs. 20 in "Create new pages"). Two ways to get keywords: upload a file, or
 // let the AI research them. The user reviews and edits the list, then
 // Generate saves it as a new plan and starts the existing one-page-at-a-time
 // run (server/pseo/bulkRoutes.js). The normal flows are not changed.
+// The AI model and Content Preferences are the same controls as "Create new
+// pages" (AiModelPicker.jsx, ContentPreferencesForm.jsx), pre-filled from the
+// project and saved to it on Generate; the server then snapshots them on the
+// batch (server/pseo/generationOptions.js), so every page uses them.
 
 const MAX_KEYWORDS = 200;
 // "Spread over days" (daily drip, server/pseo/dripCampaigns.js): a bigger
@@ -85,6 +91,9 @@ export default function PseoAgentAutomatedPages() {
   const [perDay, setPerDay] = useState(10);
   const [publishHour, setPublishHour] = useState(9);
   const [startNow, setStartNow] = useState(true);
+
+  const aiChoice = useAiModelChoice(project);
+  const prefs = useContentPreferences(projectId);
 
   const pollRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -192,6 +201,13 @@ export default function PseoAgentAutomatedPages() {
     setStarting(true);
     const keywords = usable.map((r) => ({ keyword: r.keyword.trim(), topic: r.topic || null, page_type: r.page_type || null }));
     try {
+      // Saved to the project first: the batch is snapshotted from it on start.
+      if (!(await prefs.save())) {
+        setError('Check the page options above.');
+        setStarting(false);
+        return;
+      }
+      await aiChoice.save();
       if (mode === 'drip') {
         await startDripCampaign({ projectId, keywords, pagesPerDay: perDayNum, publishHour, timezone: BROWSER_TZ, startNow });
       } else {
@@ -366,6 +382,23 @@ export default function PseoAgentAutomatedPages() {
                 </form>
 
                 <div className="mt-5 rounded-xl border border-gray-200 p-4">
+                  <p className="text-sm font-semibold text-gray-900">Page options</p>
+                  <p className="text-xs text-gray-500 mb-4">
+                    The same options as Create new pages, saved to this project. This batch keeps them even if you change them later.
+                  </p>
+                  {prefs.loadError ? (
+                    <Alert tone="danger">{prefs.loadError}</Alert>
+                  ) : (
+                    <div className="space-y-7">
+                      <AiModelPicker choice={aiChoice} disabled={starting} description="Writes every page in this batch." />
+                      <div className="border-t border-gray-100 pt-6">
+                        {prefs.loading ? <Skeleton className="h-64 w-full" /> : <ContentPreferencesForm prefs={prefs} disabled={starting} />}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-5 rounded-xl border border-gray-200 p-4">
                   <p className="text-sm font-semibold text-gray-900 mb-2">When to publish</p>
                   <SegmentedControl
                     value={mode}
@@ -433,6 +466,12 @@ export default function PseoAgentAutomatedPages() {
                     : 'Pages are made one at a time with the same quality checks and publishing as your other pages. 100 pages can take several hours; you can close this page and follow progress on the workflow page. If a page fails, it is marked failed and the next one starts.'}
                 </p>
 
+                {prefs.credits && usable.length > 0 && (
+                  <div className="mt-4">
+                    <CreditsPerPage credits={prefs.credits} pages={usable.length} />
+                  </div>
+                )}
+
                 <div className="flex flex-col-reverse sm:flex-row gap-2 mt-4">
                   <Button
                     variant="secondary"
@@ -450,7 +489,7 @@ export default function PseoAgentAutomatedPages() {
                     size="lg"
                     onClick={generate}
                     loading={starting}
-                    disabled={starting || !usable.length || overLimit || (mode === 'drip' && !perDayValid)}
+                    disabled={starting || !usable.length || overLimit || (mode === 'drip' && !perDayValid) || prefs.loading || Boolean(prefs.loadError) || !aiChoice.ready}
                   >
                     {starting
                       ? 'Starting…'

@@ -1,5 +1,6 @@
 import { supabase } from '../lib/supabase.js';
 import { publishEntry } from './publishEntry.js';
+import { withGenerationOptions, loadPlanGenerationOptions } from './generationOptions.js';
 import { acquireEntryPublish, endEntryPublish, isEntryPublishing } from './entryLocks.js';
 
 // Publish queue: one queue per site (project). A Publish / Re-publish click
@@ -46,6 +47,7 @@ const defaultDeps = {
     const { data } = await supabase.from('lpb_pseo_entries').select('*').eq('id', entryId).eq('project_id', projectId).eq('user_id', userId).single();
     return data || null;
   },
+  loadPlanOptions: loadPlanGenerationOptions,
   publishEntry,
   acquireEntryPublish,
   endEntryPublish,
@@ -131,7 +133,9 @@ async function runJob(job) {
     console.log(`${LOG} publishing — projectId=${projectId} entryId=${entryId} keyword="${entry.keyword}"`);
 
     try {
-      const result = await deps.publishEntry({ project, entry, regenerate, logTag: '[pseo:publish]' });
+      // A page of an "Automated pages" batch keeps that batch's model + preferences.
+      const runProject = withGenerationOptions(project, await deps.loadPlanOptions(entry.plan_id));
+      const result = await deps.publishEntry({ project: runProject, entry, regenerate, logTag: '[pseo:publish]' });
       // publishEntry() already wrote live / committed / verification_failed /
       // stopped / failed. Only "nowhere to publish" is left for us to write.
       if (result?.published === false) {

@@ -309,6 +309,55 @@ const PSEO_BODY_LINE_HEIGHT = '1.75';
 // stays in sync and this is a one-line change to retune later.
 const PSEO_PARAGRAPH_SPACING = '0.85rem';
 const PSEO_CONTENT_INLINE_STYLE = `font-size:${PSEO_BODY_FONT_SIZE};line-height:${PSEO_BODY_LINE_HEIGHT};`;
+
+// ---- Link colour ----
+// Links must read as links on any theme: the site's accent colour when it is
+// readable on the content background (WCAG AA, 4.5:1), else a standard blue.
+// Always underlined (see the callers), so colour is never the only cue.
+const LINK_ON_LIGHT = '#1d4ed8';
+const LINK_ON_DARK = '#93c5fd';
+const WHITE = [255, 255, 255];
+const BLACK = [0, 0, 0];
+
+// #rgb / #rrggbb / rgb() / rgba() -> [r, g, b]; null for anything else
+// (oklch, var(), names) or a fully transparent colour.
+function parseRgb(color) {
+  const raw = String(color || '').trim().toLowerCase();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(raw);
+  if (hex) {
+    const n = parseInt(hex[1].length === 3 ? [...hex[1]].map((c) => c + c).join('') : hex[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)\s*(?:[,/]\s*([\d.]+)%?\s*)?\)$/.exec(raw);
+  if (!rgb || (rgb[4] !== undefined && Number(rgb[4]) === 0)) return null;
+  return [rgb[1], rgb[2], rgb[3]].map(Number);
+}
+
+function luminance(rgb) {
+  const [r, g, b] = rgb.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(a, b) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+export function readableLinkColor({ accent = null, background = null } = {}) {
+  const bg = parseRgb(background) || WHITE;
+  const fg = parseRgb(accent);
+  if (fg && contrastRatio(fg, bg) >= 4.5) return accent;
+  return contrastRatio(bg, WHITE) > contrastRatio(bg, BLACK) ? LINK_ON_DARK : LINK_ON_LIGHT;
+}
+
+// WordPress body: every plain link in the prose blocks gets an inline style,
+// which a theme can't strip or out-rank (motm.tech's `a { color: inherit;
+// text-decoration: none }`). Anchors that already carry a style (buttons) are
+// left alone; CTA and TOC blocks are never passed in.
+export function styleProseLinks(html, color) {
+  const style = `color:${String(color).replace(/["<>]/g, '')};text-decoration:underline;text-underline-offset:2px;`;
+  return String(html || '').replace(/<a\b(?![^>]*\sstyle=)/gi, `<a style="${style}"`);
+}
 // margin-bottom added here (issue: paragraph spacing) alongside the
 // pre-existing font-size/line-height !important rules, same reasoning as
 // both of those: a destination WordPress theme can zero paragraph margin
@@ -336,7 +385,7 @@ const STATIC_PARAGRAPH_SPACING = '1.25rem';
 // the article container so it outranks those element selectors and never
 // touches the host's own header/footer. Colours come from the site's captured
 // tokens; fallbacks are neutral.
-function buildStaticArticleCss(scope, { accent, text, headingFont }) {
+function buildStaticArticleCss(scope, { accent, link = accent, text, headingFont }) {
   const linkSel = `${scope} a:not(.pseo-cta-button):not(.pseo-resource-cta-button)`;
   const textColor = text || 'inherit';
   return `
@@ -353,7 +402,7 @@ function buildStaticArticleCss(scope, { accent, text, headingFont }) {
   ${scope} h4 { font-size: 1.05rem; font-weight: 600; line-height: 1.4; margin: 1.75rem 0 0.5rem; color: ${textColor}; }
   ${scope} .pseo-faq h2, ${scope} .pseo-references h2, ${scope} .pseo-data-sources h2 { margin-top: 3rem; }
   ${scope} .pseo-cta h2 { margin-top: 0; padding-bottom: 0; border-bottom: none; }
-  ${linkSel} { color: ${accent}; text-decoration: underline; text-underline-offset: 2px; }
+  ${linkSel} { color: ${link}; text-decoration: underline; text-underline-offset: 2px; }
   ${linkSel}:hover { opacity: 0.85; }
   ${scope} th, ${scope} td { border: 1px solid ${THEME_LINE}; padding: 0.65rem 0.9rem; text-align: left; vertical-align: top; }
   ${scope} thead th { background: ${THEME_WASH}; color: inherit; }
@@ -405,7 +454,9 @@ function applyBodyFontSize(html) {
 // the post title as a visible H1 (wordpressAdapter.js themeShowsPostTitle).
 // Then the body carries the page's one H1 itself — the same text as the
 // post title. Omitted (every other caller/site) → output unchanged.
-export function renderContentBodyHtml(content = {}, { h1Title = null } = {}) {
+// `linkColor`: readableLinkColor() of the site (wordpressAdapter.js); a
+// readable blue by default.
+export function renderContentBodyHtml(content = {}, { h1Title = null, linkColor = readableLinkColor() } = {}) {
   // [Sn] -> source links; charts as HTML/CSS bars (WordPress may strip <svg>).
   // No-op without content.stats.
   content = applyStatCitations(content, { chartMode: 'html' });
@@ -424,14 +475,15 @@ export function renderContentBodyHtml(content = {}, { h1Title = null } = {}) {
       return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${applyBodyFontSize(stripStatMarkers(s.bodyHtml || ''))}\n</section>`;
     })
     .join('\n');
+  const prose = styleProseLinks(
+    [sectionsHtml, renderFaqHtml(content.faq), buildConclusionHtml(content.conclusion), renderReferencesHtml(content.references), renderDataSourcesHtml(content.stats), renderRelatedPagesHtml(content.relatedPages)]
+      .filter(Boolean)
+      .join('\n'),
+    linkColor
+  );
   const body = [
     leadHtml,
-    sectionsHtml,
-    renderFaqHtml(content.faq),
-    buildConclusionHtml(content.conclusion),
-    renderReferencesHtml(content.references),
-    renderDataSourcesHtml(content.stats),
-    renderRelatedPagesHtml(content.relatedPages),
+    prose,
     buildResourceCtaHtml(content.resourceCta),
     buildCtaHtml(content.cta),
   ]
@@ -447,7 +499,7 @@ export function renderContentBodyHtml(content = {}, { h1Title = null } = {}) {
   if (isDefaultPresentation(presentation) || (!hasSidebar(presentation) && presentation.ctaMode !== 'interactive')) {
     return `<div style="${PSEO_CONTENT_INLINE_STYLE}">\n${h1Html ? `${h1Html}\n` : ''}${body}\n</div>`;
   }
-  return renderWordpressPresentation(content, presentation, h1Html);
+  return renderWordpressPresentation(content, presentation, h1Html, linkColor);
 }
 
 // WordPress body with a TOC/CTA layout. WordPress only owns the post body
@@ -458,7 +510,7 @@ export function renderContentBodyHtml(content = {}, { h1Title = null } = {}) {
 // floating CTA is never requested here: contentPreferences.js blocks it for
 // WordPress and resolvePresentation() downgrades it.
 const WP_ROOT_ID = 'pseo-wp-root';
-function renderWordpressPresentation(content, presentation, h1Html = '') {
+function renderWordpressPresentation(content, presentation, h1Html = '', linkColor = readableLinkColor()) {
   const interactive = presentation.ctaMode === 'interactive';
   const sidebar = hasSidebar(presentation);
   const nextId = makeHeadingIdFactory();
@@ -473,13 +525,14 @@ function renderWordpressPresentation(content, presentation, h1Html = '') {
     .join('\n');
   let endCta = buildCtaHtml(content.cta);
   if (interactive) endCta = buildCtaCardHtml(content.cta, { interactive, className: 'pseo-cta-interactive' });
+  const prose = styleProseLinks(
+    [sectionsHtml, renderFaqHtml(content.faq), buildConclusionHtml(content.conclusion), renderReferencesHtml(content.references), renderDataSourcesHtml(content.stats), renderRelatedPagesHtml(content.relatedPages)]
+      .filter(Boolean)
+      .join('\n'),
+    linkColor
+  );
   const articleBody = [
-    sectionsHtml,
-    renderFaqHtml(content.faq),
-    buildConclusionHtml(content.conclusion),
-    renderReferencesHtml(content.references),
-    renderDataSourcesHtml(content.stats),
-    renderRelatedPagesHtml(content.relatedPages),
+    prose,
     buildResourceCtaHtml(content.resourceCta),
     endCta,
   ]
@@ -990,7 +1043,7 @@ ${stylesheetLinks}
   .pseo-generated-content select,
   .pseo-generated-content textarea,
   .pseo-generated-content button { font: inherit; }
-${buildStaticArticleCss('.pseo-generated-content', { accent: accentColor, text: contentTextColor, headingFont: headingFontFamily })}${presentationCss('.pseo-generated-content', accentColor)}
+${buildStaticArticleCss('.pseo-generated-content', { accent: accentColor, link: readableLinkColor({ accent: chrome.accentColor, background: contentBackgroundColor }), text: contentTextColor, headingFont: headingFontFamily })}${presentationCss('.pseo-generated-content', accentColor)}
 </style>
 </head>
 <body${bodyAttrs}>${wrap.open}
@@ -1108,7 +1161,7 @@ ${renderFaqJsonLd(content.faq)}
   .pseo-resource-cta-button { display: inline-block; padding: 0.3rem 0.85rem; margin: 0 0.15rem; border-radius: 999px; border: 1.5px solid #27272a; color: #27272a; font-weight: 600; font-size: 0.9em; text-decoration: none; cursor: pointer; transition: background-color 0.2s ease, color 0.2s ease; }
   .pseo-resource-cta-button:hover { background-color: #27272a; color: #fff; }
   .pseo-meta { color: #64748b; font-size: 0.85rem; margin-bottom: 0.5rem; }
-${buildStaticArticleCss('.pseo-page', { accent: '#27272a', text: null, headingFont: null })}${presentationCss('.pseo-page', '#27272a')}
+${buildStaticArticleCss('.pseo-page', { accent: '#27272a', link: readableLinkColor(), text: null, headingFont: null })}${presentationCss('.pseo-page', '#27272a')}
 </style>
 </head>
 <body>

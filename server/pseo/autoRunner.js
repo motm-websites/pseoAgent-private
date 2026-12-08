@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase.js';
+import { withGenerationOptions } from './generationOptions.js';
 import { generatePlan } from './plannerAgent.js';
 import { readSiteProfile } from './readSite.js';
 import { analyzeContentGaps } from './contentGapAnalysis.js';
@@ -670,6 +671,9 @@ export async function runResumeAutoRun({ project, deps = defaultDeps }) {
   // fresh start and on every later Resume, since the flag lives on the plan.
   const continueOnFailure = latestPlan.status === BULK_PLAN_STATUS;
   console.log(`${LOG} resume: processing ${pending.length} pending page(s) of ${allEntries.length} total${continueOnFailure ? ' (bulk: failed pages are skipped)' : ''}`);
-  const result = await processEntriesSequentially({ project, entries: pending, logTag: LOG, deps, continueOnFailure });
+  // An "Automated pages" plan carries the model + preferences it was started
+  // with (generationOptions.js); other plans use the project as it is.
+  const runProject = withGenerationOptions(project, latestPlan.generation_options);
+  const result = await processEntriesSequentially({ project: runProject, entries: pending, logTag: LOG, deps, continueOnFailure });
   return { resumed: true, ...result };
 }
