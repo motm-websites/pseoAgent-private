@@ -5,6 +5,7 @@ import { analyzeContentGaps } from './contentGapAnalysis.js';
 import { getContentForEntry, publishEntry, buildAiConfig } from './publishEntry.js';
 import { isStopRequested, clearStopRequest } from './runCancellation.js';
 import { acquireEntryPublish, endEntryPublish } from './entryLocks.js';
+import { enrichEntryWithNotes } from './bulkEntryNotes.js';
 
 // The PSEO Agent workflow: "Analyze -> plan -> Page 1 (generate -> publish ->
 // verify live/committed) -> ONLY THEN Page 2 -> Page 3 -> ...". Strictly
@@ -171,6 +172,7 @@ const defaultDeps = {
   setEntryStatus,
   getContentForEntry,
   publishEntry,
+  enrichEntry: enrichEntryWithNotes,
 };
 
 // THE single shared engine — strictly sequential, stop-on-first-failure.
@@ -276,7 +278,12 @@ async function processEntriesHoldingLocks({ project, entries, logTag, deps = def
       // it's already there, in which case this is a no-Claude-spend cache
       // hit) — this is exactly the checkpoint the "optional Preview" action
       // reads from (GET /api/pseo/preview/:entryId).
-      await deps.getContentForEntry({ project, entry: freshEntry, regenerate: false, logTag });
+      // Automated pages (bulk/drip) keywords arrive without the planner's
+      // topic / page type / SEO-GEO-AEO notes that "Create new pages"
+      // keywords have; add them first so the page planner gets the same
+      // input on both paths (bulkEntryNotes.js). Never throws.
+      const entryToGenerate = continueOnFailure && deps.enrichEntry ? await deps.enrichEntry({ project, entry: freshEntry, logTag }) : freshEntry;
+      await deps.getContentForEntry({ project, entry: entryToGenerate, regenerate: false, logTag });
       await deps.setEntryStatus(freshEntry.id, 'generated');
     } catch (err) {
       if (err?.stoppedByUser) {
