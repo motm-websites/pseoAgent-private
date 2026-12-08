@@ -317,10 +317,17 @@ async function readBackRankMathMeta({ pageUrl, meta, fetchImpl }) {
 // insertOrReplaceRoute()). Never throws — degrades to
 // { success: false, ... } on any failure, same convention as every other
 // adapter here.
-// Does this site's theme render a post's title as a VISIBLE <h1>? Looks at
-// up to two recent published posts whose own content has no <h1> (so any H1
-// found must come from the theme), and checks their live pages with HTML
-// comments removed (motm.tech's theme title block is commented out).
+// Does this site's theme render a post's title as a VISIBLE <h1>? Checks up
+// to two recent published posts' live pages, with HTML comments removed
+// (motm.tech's theme title block is commented out), and counts the visible
+// H1s that carry the post's title:
+//   - post content has no title H1: one such H1 means the theme shows it;
+//   - post content already has a title H1 (a page this tool published after
+//     finding the theme hides titles): the theme shows it only if there is
+//     a SECOND one.
+// The second rule matters: once this tool adds the H1 to the body, every
+// recent post has one, and ignoring those posts made the check give up
+// (null) and stop adding the H1 to new pages.
 // true / false, or null when it can't be determined — callers treat null as
 // "leave the body unchanged". Cached per site; public reads only.
 const THEME_TITLE_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -342,13 +349,16 @@ export async function themeShowsPostTitle({ siteUrl, fetchImpl = fetch, useCache
   try {
     const res = await fetchImpl(`${apiBase(siteUrl)}/posts?per_page=5&_fields=link,title,content`, { signal: AbortSignal.timeout(20000) });
     const posts = res.ok ? await res.json() : [];
-    const candidates = (Array.isArray(posts) ? posts : []).filter((p) => p?.link && p?.title?.rendered && !/<h1[\s>]/i.test(p?.content?.rendered || '')).slice(0, 2);
+    const candidates = (Array.isArray(posts) ? posts : []).filter((p) => p?.link && p?.title?.rendered).slice(0, 2);
     for (const post of candidates) {
       const page = await fetchImpl(post.link, { signal: AbortSignal.timeout(20000) });
       if (!page.ok) continue;
       const title = normalizeText(post.title.rendered.replace(/<[^>]+>/g, ' ')).toLowerCase();
-      const h1s = visibleH1Texts(await page.text());
-      value = h1s.some((t) => t && t.includes(title));
+      if (!title) continue;
+      const hasTitle = (t) => t && t.includes(title);
+      const inContent = visibleH1Texts(post.content?.rendered || '').filter(hasTitle).length;
+      const onPage = visibleH1Texts(await page.text()).filter(hasTitle).length;
+      value = onPage > inContent;
       break;
     }
   } catch {

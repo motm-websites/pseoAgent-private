@@ -21,9 +21,13 @@ test('theme detection: title in a visible H1 → true; only inside an HTML comme
   assert.equal(await themeShowsPostTitle({ siteUrl: 'https://d.example', fetchImpl: async () => { throw new Error('down'); }, useCache: false }), null);
 });
 
-test('theme detection ignores posts whose own content has an H1 (a hand-added H1 is not the theme)', async () => {
-  const r = await themeShowsPostTitle({ siteUrl: 'https://e.example', fetchImpl: fakeSite('<h1>Warm Leads &amp; Cold Leads</h1>', '<h1>Warm Leads &amp; Cold Leads</h1><p>x</p>'), useCache: false });
-  assert.equal(r, null);
+test('theme detection on posts this tool already gave a body H1: one visible title H1 → theme hides titles; two → theme shows them', async () => {
+  const bodyH1 = '<h1 class="pseo-title">Warm Leads &amp; Cold Leads</h1><p>x</p>';
+  // motm.tech after its first generated posts: theme block commented out, only our body H1 is visible.
+  const hides = await themeShowsPostTitle({ siteUrl: 'https://e.example', fetchImpl: fakeSite(`<!-- <h1>Warm Leads &amp; Cold Leads</h1> -->${bodyH1}`, bodyH1), useCache: false });
+  assert.equal(hides, false);
+  const shows = await themeShowsPostTitle({ siteUrl: 'https://f.example', fetchImpl: fakeSite(`<h1 class="entry-title">Warm Leads &amp; Cold Leads</h1>${bodyH1}`, bodyH1), useCache: false });
+  assert.equal(shows, true);
 });
 
 test('visibleH1Texts drops commented-out, script and style H1s', () => {
