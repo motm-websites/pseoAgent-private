@@ -1,5 +1,5 @@
 import { decryptCredential } from '../../lib/credentialsCrypto.js';
-import { slugifyForFile, renderContentBodyHtml, toTitleCase } from '../staticPageRenderer.js';
+import { slugifyForFile, renderContentBodyHtml, toTitleCase, readableLinkColor } from '../staticPageRenderer.js';
 
 // Deployment adapter — WordPress ("Final Stage: Deployment Integration").
 // Lives in server/pseo/publishers/, same registry extension point as
@@ -374,14 +374,14 @@ export async function themeShowsPostTitle({ siteUrl, fetchImpl = fetch, useCache
 // no H1 with the title at all, update the post with the H1 in its body, and
 // remember for this site that the theme hides titles. Never throws; returns
 // true when it added the H1.
-export async function addH1IfMissing({ siteUrl, headers, postId, link, title, content, fetchImpl = fetch, logTag = '[pseo:publish:wordpress-target]' }) {
+export async function addH1IfMissing({ siteUrl, headers, postId, link, title, content, linkColor, fetchImpl = fetch, logTag = '[pseo:publish:wordpress-target]' }) {
   if (!postId || !link || !title) return false;
   try {
     const page = await fetchImpl(link, { signal: AbortSignal.timeout(20000) });
     if (!page.ok) return false;
     const want = normalizeText(title).toLowerCase();
     if (visibleH1Texts(await page.text()).some((t) => t && t.includes(want))) return false;
-    const body = JSON.stringify({ content: renderContentBodyHtml(content || {}, { h1Title: title }) });
+    const body = JSON.stringify({ content: renderContentBodyHtml(content || {}, { h1Title: title, linkColor }) });
     const { res } = await fetchWithAuth(`${apiBase(siteUrl)}/posts/${postId}`, { method: 'POST', headers, body, fetchImpl });
     if (!res.ok) {
       console.warn(`${logTag} live post shows no title H1, and adding one failed: HTTP ${res.status}`);
@@ -504,7 +504,14 @@ function visibleText(html) {
   return comparable(cleaned);
 }
 
-export async function deployToWordpressTarget({ target, entry, content, fetchImpl = fetch, sleep = wait }) {
+// The site's accent colour for links when its stored shell has one and it is
+// readable on the shell's background; else a readable blue.
+export function wordpressLinkColor(siteProfile) {
+  const shell = siteProfile?.siteShell;
+  return readableLinkColor({ accent: shell?.accentColor, background: shell?.designTokens?.backgroundColor });
+}
+
+export async function deployToWordpressTarget({ target, entry, content, siteProfile = null, fetchImpl = fetch, sleep = wait }) {
   const config = target.config || {};
   const password = decryptCredential(target.encrypted_credentials);
   const LOG = '[pseo:publish:wordpress-target]';
@@ -533,7 +540,8 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
   // the body carry the H1 itself — the same text as the post title.
   const showsTitle = await themeShowsPostTitle({ siteUrl, fetchImpl });
   console.log(`${LOG} theme post-title H1 — ${showsTitle === true ? 'shown by theme' : showsTitle === false ? 'NOT shown by theme, adding H1 to the post body' : 'could not be determined, leaving the body unchanged'}`);
-  const bodyHtml = renderContentBodyHtml(content || {}, showsTitle === false ? { h1Title: title } : {});
+  const linkColor = wordpressLinkColor(siteProfile);
+  const bodyHtml = renderContentBodyHtml(content || {}, { linkColor, ...(showsTitle === false ? { h1Title: title } : {}) });
   const headers = { ...authHeader(username, password), 'Content-Type': 'application/json' };
 
   let existingPost = null;
@@ -630,7 +638,7 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
   const url = config.pageUrlTemplate ? config.pageUrlTemplate.replace('{slug}', slug) : data.link || null;
   const postId = data.id ?? null;
   const postMessage = existingId ? 'Updated the existing WordPress post.' : 'Created a new WordPress post.';
-  if (showsTitle === null) await addH1IfMissing({ siteUrl, headers, postId, link: data.link, title, content, fetchImpl, logTag: LOG });
+  if (showsTitle === null) await addH1IfMissing({ siteUrl, headers, postId, link: data.link, title, content, linkColor, fetchImpl, logTag: LOG });
 
   // Rank Math first, so its fields are saved even when the content check fails.
   const result = await withSeoMeta({ siteUrl, headers, postId, url, link: data.link, rankMathMeta, postMessage, fetchImpl, LOG });
