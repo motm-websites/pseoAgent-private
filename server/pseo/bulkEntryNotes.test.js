@@ -1,21 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { needsNotes, enrichEntryWithNotes } from './bulkEntryNotes.js';
-import { processEntriesSequentially } from './autoRunner.js';
 
 const project = { id: 'p1', company_name: 'MOTM', source_url: 'https://motm.tech', ai_provider: 'openai', ai_model: null };
 
-test('needsNotes: only entries with no notes and no generated content', () => {
+test('needsNotes: entries without planner notes, including ones regenerated later', () => {
   assert.equal(needsNotes({ keyword: 'x' }), true);
+  assert.equal(needsNotes({ keyword: 'x', generated_content: {} }), true);
   assert.equal(needsNotes({ keyword: 'x', seo_notes: 'a' }), false);
-  assert.equal(needsNotes({ keyword: 'x', generated_content: {} }), false);
 });
 
 test('enrichEntryWithNotes adds and saves notes, keeps the keyword and any given topic/page type', async () => {
   const saved = [];
   let prompt = '';
   const deps = {
-    loadCompanyData: async () => ({ services: ['lead generation'] }),
     generateTextImpl: async (args) => {
       prompt = args.prompt;
       assert.equal(args.provider, 'openai');
@@ -23,7 +21,7 @@ test('enrichEntryWithNotes adds and saves notes, keeps the keyword and any given
     },
     saveFields: async (id, f) => saved.push([id, f]),
   };
-  const out = await enrichEntryWithNotes({ project, entry: { id: 'e1', keyword: 'marketing to sales handoff', topic: 'Given topic' }, deps });
+  const out = await enrichEntryWithNotes({ project, entry: { id: 'e1', keyword: 'marketing to sales handoff', topic: 'Given topic' }, companyData: '{"services":["lead generation"]}', deps });
   assert.equal(out.keyword, 'marketing to sales handoff');
   assert.equal(out.topic, 'Given topic');
   assert.equal(out.page_type, 'guide');
@@ -33,22 +31,12 @@ test('enrichEntryWithNotes adds and saves notes, keeps the keyword and any given
 
 test('enrichEntryWithNotes never throws and leaves the entry as it was on failure', async () => {
   const entry = { id: 'e2', keyword: 'k' };
-  const out = await enrichEntryWithNotes({ project, entry, deps: { loadCompanyData: async () => null, generateTextImpl: async () => { throw new Error('down'); } } });
+  const out = await enrichEntryWithNotes({ project, entry, deps: { generateTextImpl: async () => { throw new Error('down'); } } });
   assert.equal(out, entry);
 });
 
-test('bulk runs add notes before generating; normal runs do not', async () => {
-  for (const continueOnFailure of [true, false]) {
-    const store = new Map([['e1', { id: 'e1', keyword: 'k', generation_status: 'queued' }]]);
-    let generatedWith = null;
-    const deps = {
-      fetchEntry: async (id) => store.get(id),
-      setEntryStatus: async (id, s) => (store.get(id).generation_status = s),
-      enrichEntry: async ({ entry }) => ({ ...entry, seo_notes: 'added' }),
-      getContentForEntry: async ({ entry }) => (generatedWith = entry),
-      publishEntry: async () => ({ live: true }),
-    };
-    await processEntriesSequentially({ project: { id: `pn-${continueOnFailure}` }, entries: [...store.values()], logTag: '[t]', deps, continueOnFailure });
-    assert.equal(generatedWith.seo_notes, continueOnFailure ? 'added' : undefined);
-  }
+test('an entry that already has notes is returned as is, with no AI call', async () => {
+  const entry = { id: 'e3', keyword: 'k', seo_notes: 'planner' };
+  const out = await enrichEntryWithNotes({ project, entry, deps: { generateTextImpl: async () => assert.fail('no call expected') } });
+  assert.equal(out, entry);
 });
