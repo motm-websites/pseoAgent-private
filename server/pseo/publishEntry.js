@@ -34,6 +34,7 @@ import { ensureSiteShell, projectUsesShell, shellStampFor } from './siteShell.js
 import { choosePublishTarget, hasCredentials, isSourceTarget } from './targetChoice.js';
 import { NOT_SERVING_MESSAGE, runUrlCheck, isUnservedStaticFile } from './urlProbe.js';
 import { autoFixContent } from './contentAutoFix.js';
+import { enrichEntryWithNotes } from './bulkEntryNotes.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
 // server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
@@ -215,7 +216,13 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     // BEFORE planning so the outline can assign each verified stat to a
     // section. It never throws, so it can't fail the page.
     const stats = await statsStep({ reuseStats, collect: () => collectPageStats({ project, entry, aiConfig, competitorInsights: rawCompetitorInsights, logTag }) });
-    const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap: project.resource_map, wordCountTarget, stats });
+    // Keywords from "Automated pages" (a file or keyword research) have no
+    // planner topic / page type / SEO-GEO-AEO notes, which "Create new
+    // pages" keywords get from the planner. Add them before planning so
+    // every page is planned from the same input (bulkEntryNotes.js). A no-op
+    // for entries that already have notes; never throws.
+    const plannedEntry = await enrichEntryWithNotes({ project, entry, companyData: typeof companyData === 'string' ? companyData : companyData ? JSON.stringify(companyData) : null, logTag });
+    const blueprint = await planPage({ entry: plannedEntry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap: project.resource_map, wordCountTarget, stats });
     // cacheKey: every writing call of this page shares one prompt prefix, so
     // OpenAI's prompt cache is routed to the same place for all of them.
     const writerAiConfig = { ...aiConfig, cacheKey: `pseo-entry-${entry.id}` };

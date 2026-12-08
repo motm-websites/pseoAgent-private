@@ -1,6 +1,5 @@
 import { supabase } from '../lib/supabase.js';
 import { generateText } from '../lib/aiProvider.js';
-import { loadCompanyData, buildAiConfig } from './publishEntry.js';
 import { resolveOpenAiModel, parseJsonObject } from './bulkKeywords.js';
 
 // "Create new pages" keywords come from the planner (plannerAgent.js) with a
@@ -8,14 +7,16 @@ import { resolveOpenAiModel, parseJsonObject } from './bulkKeywords.js';
 // (pagePlanner.js) builds each page's outline from them. Keywords from an
 // "Automated pages" file or keyword research have none of that, so their
 // outlines came out plainer. This fills the same fields for one keyword,
-// right before its page is generated, so both paths give the page planner
-// the same input. The keyword itself is never changed. OpenAI only.
+// whenever a page is generated fresh (auto-run, Regenerate, Retry: called
+// from getContentForEntry() in publishEntry.js), so every path gives the
+// page planner the same input. The keyword itself is never changed. OpenAI
+// only.
 
 const LOG = '[pseo:bulk-notes]';
 const PAGE_TYPES = new Set(['guide', 'landing', 'blog', 'comparison', 'article']);
 
 export function needsNotes(entry) {
-  return Boolean(entry) && !entry.generated_content && !entry.seo_notes && !entry.geo_notes && !entry.aeo_notes;
+  return Boolean(entry) && !entry.seo_notes && !entry.geo_notes && !entry.aeo_notes;
 }
 
 function buildPrompt({ entry, companyName, liveUrl, companyData }) {
@@ -42,7 +43,7 @@ Output STRICT JSON only — no prose, no markdown code fences — exactly:
 
 // → the fields to save ({ topic?, page_type?, seo_notes, geo_notes, aeo_notes }) or null.
 export async function planNotesForEntry({ project, entry, companyData, generateTextImpl = generateText }) {
-  const model = resolveOpenAiModel(buildAiConfig(project));
+  const model = resolveOpenAiModel({ provider: project?.ai_provider || null, model: project?.ai_model || null });
   const text = await generateTextImpl({
     prompt: buildPrompt({ entry, companyName: project.company_name, liveUrl: project.source_url || project.live_url, companyData }),
     maxTokens: 1500,
@@ -61,13 +62,13 @@ export async function planNotesForEntry({ project, entry, companyData, generateT
   return fields;
 }
 
-// autoRunner.js dependency: returns the entry with notes added (and saved),
-// or the entry unchanged when it already has notes or planning fails —
-// never throws, a page is never held up by this step.
-export async function enrichEntryWithNotes({ project, entry, logTag = LOG, deps = {} }) {
+// Returns the entry with notes added (and saved), or the entry unchanged
+// when it already has notes or planning fails — never throws, a page is
+// never held up by this step. `companyData`: the project's company data, as
+// getContentForEntry() already loaded it.
+export async function enrichEntryWithNotes({ project, entry, companyData = null, logTag = LOG, deps = {} }) {
   if (!needsNotes(entry)) return entry;
   try {
-    const companyData = await (deps.loadCompanyData || loadCompanyData)(project.id);
     const fields = await planNotesForEntry({ project, entry, companyData: typeof companyData === 'string' ? companyData : companyData ? JSON.stringify(companyData) : null, generateTextImpl: deps.generateTextImpl });
     if (!fields) {
       console.log(`${logTag} planning notes: no usable answer for "${entry.keyword}" — generating without them`);
