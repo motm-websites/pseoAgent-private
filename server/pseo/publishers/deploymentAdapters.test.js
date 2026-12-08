@@ -860,13 +860,14 @@ const RM_META = {
 };
 
 function fakeWordpress({ existingId = null, rankMath = 'ok', pageHtml = null, postId = 209 } = {}) {
-  const state = { postMeta: {}, rankMathCalls: [], postRequests: [], pageFetches: [] };
+  const state = { postMeta: {}, rankMathCalls: [], postRequests: [], pageFetches: [], post: {} };
   const fetchImpl = async (url, opts = {}) => {
     const method = opts.method || 'GET';
     if (url.includes('/posts?slug=')) return jsonRes(200, existingId ? [{ id: existingId }] : []);
     if (url.includes('/categories')) return jsonRes(200, [{ id: 3 }]);
     if (url.includes('/wp-json/wp/v2/posts') && method === 'POST') {
       state.postRequests.push({ url, body: JSON.parse(opts.body), auth: opts.headers?.Authorization });
+      Object.assign(state.post, JSON.parse(opts.body)); // the live page shows the latest title/content
       // unregistered meta silently ignored — nothing written to state.postMeta
       return jsonRes(existingId ? 200 : 201, { id: postId, link: 'https://myshop.example/x/', meta: { footnotes: '' } });
     }
@@ -881,9 +882,10 @@ function fakeWordpress({ existingId = null, rankMath = 'ok', pageHtml = null, po
     }
     if (url.startsWith('https://myshop.example/x/')) {
       state.pageFetches.push(url);
-      const html =
+      const head =
         pageHtml ??
-        `<html><head><title>${state.postMeta.rank_math_title || 'X - Site'}</title><meta name="description" content="${state.postMeta.rank_math_description || 'auto excerpt'}"/></head></html>`;
+        `<title>${state.postMeta.rank_math_title || 'X - Site'}</title><meta name="description" content="${state.postMeta.rank_math_description || 'auto excerpt'}"/>`;
+      const html = `<html><head>${head}</head><body><h1 class="entry-title">${state.post.title || ''}</h1>${state.post.content || ''}</body></html>`;
       return { ok: true, status: 200, text: async () => html };
     }
     throw new Error(`unmocked ${method} ${url}`);
@@ -975,7 +977,7 @@ test('wordpress/rank math: Rank Math not active (rest_no_route) — publish stil
   assert.equal(result.success, true);
   assert.equal(result.seoMeta.status, 'skipped');
   assert.match(result.message, /not saved: Rank Math REST endpoint not found/);
-  assert.equal(state.pageFetches.length, 0, 'no read-back when nothing was saved');
+  assert.equal(state.pageFetches.filter((u) => u.includes('pseo_verify=')).length, 0, 'no read-back when nothing was saved');
 });
 
 test('wordpress/rank math: WordPress returns no post id — the metadata cannot be saved; the publish succeeds with a warning', async () => {
@@ -1000,7 +1002,7 @@ test('wordpress/rank math: read-back mismatch (e.g. a stale page cache) is a war
   assert.equal(result.seoMeta.status, 'saved');
   assert.equal(result.seoMeta.verified, false);
   assert.match(result.message, /warning: live page does not show the saved SEO values yet/);
-  assert.match(state.pageFetches[0], /[?&]pseo_verify=\d+/, 'read-back bypasses page caches with a query string');
+  assert.ok(state.pageFetches.some((u) => /[?&]pseo_verify=\d+/.test(u)), 'read-back bypasses page caches with a query string');
 });
 
 test('wordpress/rank math: checkRankMathInHtml decodes HTML entities and ignores whitespace differences', () => {

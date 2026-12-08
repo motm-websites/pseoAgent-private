@@ -396,7 +396,115 @@ export async function addH1IfMissing({ siteUrl, headers, postId, link, title, co
   }
 }
 
-export async function deployToWordpressTarget({ target, entry, content, fetchImpl = fetch }) {
+// ---- Posts built with a page builder ----
+// A post laid out in a page builder is rendered from the builder's own saved
+// layout (Elementor, Beaver, Oxygen, Bricks ignore the content we send), or
+// its layout IS the post content (Divi, WPBakery shortcodes) and an update
+// would wipe it. Either way we never update a builder-built post; we say so.
+// One line per builder. Signals, any one is enough:
+//   meta: post meta key -> value meaning "built with it" (true = any value);
+//         only seen when the site exposes that meta over REST
+//   raw:  in the post's saved content (edit-context lookup)
+//   html: in the live page, tied to THIS post's id where the builder allows,
+//         so a builder-made header/footer on a normal post doesn't count
+export const PAGE_BUILDERS = [
+  { name: 'Elementor', meta: { _elementor_edit_mode: 'builder' }, html: (id) => new RegExp(`data-elementor-id=["']${id}["']`) },
+  { name: 'Divi', meta: { _et_pb_use_builder: 'on' }, raw: /\[et_pb_section\b/, html: () => /<body[^>]*\bet_pb_pagebuilder_layout\b/ },
+  { name: 'WPBakery', meta: { _wpb_vc_js_status: 'true' }, raw: /\[vc_row\b/ },
+  { name: 'Beaver Builder', meta: { _fl_builder_enabled: true }, html: (id) => new RegExp(`\\bfl-builder-content-${id}\\b`) },
+  { name: 'Oxygen', meta: { ct_builder_shortcodes: true, _ct_builder_json: true } },
+  { name: 'Bricks', meta: { _bricks_editor_mode: 'bricks', _bricks_page_content_2: true } },
+];
+
+export const builderMessage = (name) => `Edited in ${name} - switch it back to the WordPress editor, then re-publish`;
+
+function metaMatches(value, want) {
+  if (value == null || value === '' || value === false || (Array.isArray(value) && !value.length)) return false;
+  return want === true ? !['0', 'off', 'false'].includes(String(value)) : String(value) === want;
+}
+
+// -> the builder's name, or null. `html` is the live page (optional).
+export function detectPageBuilder({ meta = null, raw = '', html = '', postId = null } = {}) {
+  for (const b of PAGE_BUILDERS) {
+    if (meta && Object.entries(b.meta || {}).some(([key, want]) => metaMatches(meta[key], want))) return b.name;
+    if (b.raw && b.raw.test(String(raw || ''))) return b.name;
+    if (b.html && postId != null && html && b.html(postId).test(String(html))) return b.name;
+  }
+  return null;
+}
+
+// `post`: the existing post from the edit-context slug lookup. Checks its meta
+// and saved content first, then (only if those say nothing) its live page.
+// Never throws; null when no builder is found or it can't tell.
+export async function findPageBuilder(post, fetchImpl = fetch) {
+  const fromPost = detectPageBuilder({ meta: post?.meta, raw: post?.content?.raw });
+  if (fromPost || !post?.id || !post?.link) return fromPost;
+  try {
+    const page = await fetchImpl(post.link, { signal: AbortSignal.timeout(20000) });
+    return page.ok ? detectPageBuilder({ html: await page.text(), postId: post.id }) : null;
+  } catch {
+    return null;
+  }
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// WordPress "texturizes" titles and headings (' -> ’, -- -> –, ... -> …):
+// compare both sides with those folded back to plain characters.
+function comparable(text) {
+  return normalizeText(text)
+    .toLowerCase()
+    .replace(/[‘’‚′]/g, "'")
+    .replace(/[“”„″]/g, '"')
+    .replace(/[–—]/g, '-')
+    .replace(/…/g, '...');
+}
+
+// After a publish, the live page must show OUR content: the body's first H2
+// and a visible H1 with the post title. Plain text checks on the whole page,
+// no theme classes, so they work on any theme. A REST update can succeed
+// while the old page stays live (a page builder, a page cache). The URL gets
+// a unique query to get past page caches; a page that still lacks them is
+// retried a few times. -> { ok: true | false | null, detail, builder };
+// null = the page couldn't be read (the normal live check decides, as before).
+export async function verifyLiveContent({ url, postId, bodyHtml, title, fetchImpl = fetch, sleep = wait, attempts = 3, delayMs = 15000 }) {
+  const h2 = /<h2\b[^>]*>([\s\S]*?)<\/h2>/i.exec(String(bodyHtml || ''))?.[1];
+  const heading = h2 ? comparable(h2.replace(/<[^>]+>/g, ' ')) : null;
+  const want = comparable(title || '');
+  let detail = '';
+  let builder = null;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let html;
+    try {
+      const checkUrl = new URL(url);
+      checkUrl.searchParams.set('pseo_check', String(Date.now()));
+      const page = await fetchImpl(checkUrl.href, { signal: AbortSignal.timeout(20000) });
+      if (!page.ok) return { ok: null, detail: `HTTP ${page.status}` };
+      html = await page.text();
+    } catch (err) {
+      return { ok: null, detail: err.message };
+    }
+    const missing = [];
+    if (heading && !visibleText(html).includes(heading)) missing.push(`the first section "${heading}"`);
+    if (want && !visibleH1Texts(html).some((t) => t && comparable(t).includes(want))) missing.push(`an H1 with the title "${title}"`);
+    if (!missing.length) return { ok: true, detail: 'new content confirmed', builder: null };
+    detail = `the live page does not show ${missing.join(' or ')}`;
+    builder = detectPageBuilder({ html, postId });
+    if (attempt < attempts) await sleep(delayMs);
+  }
+  return { ok: false, detail, builder };
+}
+
+function visibleText(html) {
+  const cleaned = String(html || '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]+>/g, ' ');
+  return comparable(cleaned);
+}
+
+export async function deployToWordpressTarget({ target, entry, content, fetchImpl = fetch, sleep = wait }) {
   const config = target.config || {};
   const password = decryptCredential(target.encrypted_credentials);
   const LOG = '[pseo:publish:wordpress-target]';
@@ -428,7 +536,7 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
   const bodyHtml = renderContentBodyHtml(content || {}, showsTitle === false ? { h1Title: title } : {});
   const headers = { ...authHeader(username, password), 'Content-Type': 'application/json' };
 
-  let existingId = null;
+  let existingPost = null;
   try {
     const { res: lookupRes } = await fetchWithAuth(`${apiBase(siteUrl)}/posts?slug=${encodeURIComponent(slug)}&status=any&context=edit`, {
       headers,
@@ -436,10 +544,18 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
     });
     if (lookupRes.ok) {
       const existing = await lookupRes.json();
-      if (Array.isArray(existing) && existing.length) existingId = existing[0].id;
+      if (Array.isArray(existing) && existing.length) existingPost = existing[0];
     }
   } catch (err) {
     console.warn(`${LOG} lookup-by-slug failed (continuing as a new post) — ${err.message}`);
+  }
+  const existingId = existingPost?.id ?? null;
+
+  const builder = existingPost ? await findPageBuilder(existingPost, fetchImpl) : null;
+  if (builder) {
+    console.warn(`${LOG} post ${existingId} is built with ${builder} — not updating it`);
+    // verificationFailed: not live, but not a failure that stops a run (publishEntry.js).
+    return { success: false, verificationFailed: true, provider: 'wordpress', deploymentId: existingId, url: existingPost.link || null, message: `${builderMessage(builder)} (WordPress post ${existingId}).` };
   }
 
   const payload = { title, slug, content: bodyHtml, status: 'publish' };
@@ -516,6 +632,23 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
   const postMessage = existingId ? 'Updated the existing WordPress post.' : 'Created a new WordPress post.';
   if (showsTitle === null) await addH1IfMissing({ siteUrl, headers, postId, link: data.link, title, content, fetchImpl, logTag: LOG });
 
+  // Rank Math first, so its fields are saved even when the content check fails.
+  const result = await withSeoMeta({ siteUrl, headers, postId, url, link: data.link, rankMathMeta, postMessage, fetchImpl, LOG });
+
+  if (url) {
+    const live = await verifyLiveContent({ url, postId, bodyHtml, title, fetchImpl, sleep });
+    console.log(`${LOG} live content check — ${live.ok === null ? `could not read the page (${live.detail}), left to the live check` : live.detail}`);
+    if (live.ok === false) {
+      const why = live.builder ? builderMessage(live.builder) : 'a page cache or page builder may be serving the old page; clear it, then re-publish';
+      // verificationFailed: not live, but not a failure that stops a run (publishEntry.js).
+      return { ...result, success: false, verificationFailed: true, message: `${result.message} But ${live.detail} — ${why}.` };
+    }
+  }
+  return result;
+}
+
+// The publish result, after saving the Rank Math fields when there are any.
+async function withSeoMeta({ siteUrl, headers, postId, url, link, rankMathMeta, postMessage, fetchImpl, LOG }) {
   if (!Object.keys(rankMathMeta).length) {
     return { success: true, provider: 'wordpress', deploymentId: postId, url, filePath: null, message: postMessage };
   }
@@ -562,7 +695,7 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
     };
   }
 
-  const readBack = await readBackRankMathMeta({ pageUrl: data.link || url, meta: rankMathMeta, fetchImpl });
+  const readBack = await readBackRankMathMeta({ pageUrl: link || url, meta: rankMathMeta, fetchImpl });
   const logFn = readBack.verified === false ? console.warn : console.log;
   logFn(`${LOG} rank math read-back — postId=${postId} verified=${readBack.verified} (${readBack.detail})`);
   return {

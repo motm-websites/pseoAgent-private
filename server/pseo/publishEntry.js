@@ -585,6 +585,11 @@ export function sitesBuildsItself(target, afterCommit) {
   return target?.method === 'github' && !afterCommit;
 }
 
+// A page the site has but doesn't show (publishResult.verificationFailed).
+export function notShownFields(publishResult) {
+  return { generation_status: 'verification_failed', generation_error: publishResult.message, expected_url: null };
+}
+
 // `afterCommit` (optional, deployPath.js deployAfterCommit()): rebuilds the
 // live site after a successful commit, before the live check.
 // `noDeployWarning` (optional): nothing we know of deploys this repo; used as
@@ -604,6 +609,17 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
   // polling a page that was never published would just waste the full
   // live-check timeout for no reason.
   const operationSucceeded = Boolean(publishResult.ok ?? publishResult.success);
+  // The site has the page but doesn't show it (a page builder or a page cache
+  // keeps the old one; wordpressAdapter.js): not live, but a run carries on.
+  // expected_url is cleared so the keyword-based re-check (liveRecheck.js)
+  // can't mark the old page live; a re-publish checks it again.
+  if (!operationSucceeded && publishResult.verificationFailed) {
+    const fields = notShownFields(publishResult);
+    console.warn(`${logTag} published but not shown on the live page — entryId=${entry.id} — ${publishResult.message}`);
+    const { error: updateError } = await updateEntryFields(entry.id, fields, { logTag });
+    if (updateError) console.error(`${logTag} Supabase update of generation_status='verification_failed' failed:`, updateError);
+    return { ...publishResult, committed: false, live: false, liveUrl: null, expectedUrl: null, verify: null };
+  }
   if (!operationSucceeded) {
     const errMsg = publishResult.message || publishResult.error || `Publish via ${target.method} failed`;
     console.warn(`${logTag} deploy operation itself failed — entryId=${entry.id} — ${errMsg}`);
