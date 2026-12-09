@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { renderRelatedPagesHtml, linkablePages } from './relatedPages.js';
-import { toTitleCase } from './staticPageRenderer.js';
+import { pageH1 } from './staticPageRenderer.js';
 import { resolveColorExpr } from './themeResolution.js';
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
@@ -783,7 +783,7 @@ export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, co
   // title-casing, not an AI field, so it can never disagree with the URL.
   // content.meta.title/componentName remain only as a last-resort fallback
   // if entry.keyword itself is somehow missing.
-  const heroTitle = toTitleCase(entry?.keyword) || content?.meta?.title || componentName;
+  const heroTitle = pageH1(entry, content?.meta?.title || componentName);
 
   // "← All Insights" on the real site — kept dynamic by deriving the label
   // from blogStructure.listingRoute itself (e.g. "/insights" -> "Insights",

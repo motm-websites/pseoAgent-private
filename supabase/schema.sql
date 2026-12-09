@@ -463,3 +463,9 @@ alter table lpb_pseo_drip_campaigns enable row level security;
 -- { ai_provider, ai_model, content_preferences }; null = use the project's.
 alter table lpb_pseo_plans add column if not exists generation_options jsonb;
 alter table lpb_pseo_drip_campaigns add column if not exists generation_options jsonb;
+
+-- Exact keywords: a keyword the user typed, pasted, uploaded or edited, stored
+-- exactly as written (trimmed only). When set, the page's H1, WordPress post
+-- title, Rank Math focus keyword and the start of its meta title use it
+-- unchanged (server/pseo/exactKeyword.js). null = an AI-discovered keyword.
+alter table lpb_pseo_entries add column if not exists exact_keyword text;

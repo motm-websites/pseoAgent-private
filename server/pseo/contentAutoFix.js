@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 import { toTitleCase } from './staticPageRenderer.js';
+import { exactKeywordOf, fixExactMetaTitle } from './exactKeyword.js';
 
 // Deterministic fixes for the quality-gate failures that don't need a rewrite
 // (no AI, no credits), applied before a page is failed:
@@ -97,6 +98,14 @@ export function fixMetaTitle({ title, keyword, companyName }) {
   return t;
 }
 
+// fixMetaTitle() for an exact keyword: the keyword is never changed or cut;
+// a long suffix is shortened, and a very short title may get the company name.
+export function fixExactTitle({ title, exact, companyName }) {
+  let t = fixExactMetaTitle({ title, exact, max: TITLE_TARGET });
+  if (t.length < TITLE_MIN && companyName && `${t} | ${companyName}`.length <= TITLE_MAX) t = `${t} | ${companyName}`;
+  return t;
+}
+
 const TITLE_ISSUE = /meta title (is missing|length)|primary keyword does not appear in the meta title/;
 
 // -> { content (a fixed copy), changes: [human-readable] }. Unchanged content
@@ -121,7 +130,9 @@ export function autoFixContent({ content, validation, blueprint, entry, companyN
 
   if ((validation?.seo?.issues || []).some((i) => TITLE_ISSUE.test(i))) {
     const before = fixed.meta?.title || '';
-    const after = fixMetaTitle({ title: before, keyword: blueprint?.primaryKeyword || entry?.keyword, companyName });
+    const exact = exactKeywordOf(entry);
+    // A typed keyword stays exactly as typed: only the suffix after it is shortened.
+    const after = exact ? fixExactTitle({ title: before, exact, companyName }) : fixMetaTitle({ title: before, keyword: blueprint?.primaryKeyword || entry?.keyword, companyName });
     if (after && after !== before) {
       fixed.meta = { ...(fixed.meta || {}), title: after };
       changes.push(`meta title "${before}" -> "${after}"`);

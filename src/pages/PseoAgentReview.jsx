@@ -64,6 +64,12 @@ function EntryRow({ entry, selected, onToggle, onSave, onRemove, savingId, remov
               <div className="flex items-center gap-1.5 flex-wrap">
                 <p className={`text-sm font-medium truncate ${selected ? 'text-gray-900' : 'text-gray-400 line-through'}`}>{entry.keyword}</p>
                 {entry.page_type && <Badge tone="neutral">{entry.page_type}</Badge>}
+                {/* A typed keyword close to another one: flagged, never removed (server typedKeywords.js). */}
+                {entry.flag && (
+                  <span title={`Similar to "${entry.flag.similarTo}"`}>
+                    <Badge tone="running">{entry.flag.reason === 'similar-in-project' ? 'Similar to an existing page' : 'Similar to another keyword'}</Badge>
+                  </span>
+                )}
               </div>
               {entry.topic && <p className="text-xs text-gray-500 mt-0.5">{entry.topic}</p>}
             </>

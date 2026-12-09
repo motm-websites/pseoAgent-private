@@ -33,6 +33,7 @@ import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEA
 import { placeImagesInSections } from './imagePlacement.js';
 import { renderRelatedPagesHtml } from './relatedPages.js';
 import { applyStatCitations, stripStatRefs, renderDataSourcesHtml } from './statCitations.js';
+import { exactKeywordOf, displayExactKeyword } from './exactKeyword.js';
 import { isDefaultPresentation, hasSidebar, makeHeadingIdFactory, buildTocNavHtml, buildSidebarHtml, buildCtaCardHtml, buildFloatingCtaHtml, wrapWithSidebar, buildLayoutCss, THEME_LINE, THEME_WASH } from './pageLayout.js';
 
 function escapeHtml(value) {
@@ -121,13 +122,28 @@ export function toTitleCase(text) {
 // A URL-safe slug for the committed filename — independent of
 // renderPageTsx()'s own componentName/routePath scheme, since this render
 // path never touches an existing app's routing conventions at all.
+// Letters and digits of non-Latin scripts (Hindi, Tamil, Arabic, Cyrillic, ...)
+// are kept, so such a keyword gets a readable slug instead of "page"; any Latin
+// text (plain or accented) gives exactly the slug it always did, so no existing
+// page's URL changes.
+const SLUG_KEEP_NON_LATIN = /[\p{L}\p{M}\p{N}]/u;
+const LATIN_SCRIPT = /\p{Script=Latin}/u;
 export function slugifyForFile(input) {
-  const base = String(input || '')
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
+  const base = [...String(input || '').toLowerCase().trim()]
+    .map((c) => (/[a-z0-9]/.test(c) || (SLUG_KEEP_NON_LATIN.test(c) && !LATIN_SCRIPT.test(c) && c.charCodeAt(0) > 127) ? c : '-'))
+    .join('')
+    .replace(/-+/g, '-')
     .replace(/^-+|-+$/g, '');
   return base || 'page';
+}
+
+// The page's visible H1 (and WordPress post title): a keyword the user typed
+// (entry.exact_keyword) exactly as typed, only an all-lowercase one getting a
+// capital first letter; otherwise the title-cased keyword, as before.
+export function pageH1(entry, fallback = '') {
+  const exact = exactKeywordOf(entry);
+  if (exact) return displayExactKeyword(exact);
+  return toTitleCase(entry?.keyword) || fallback;
 }
 
 export function renderFaqHtml(faq) {
@@ -715,7 +731,7 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
   // the same source of truth slugifyForFile() below already uses for the
   // URL. See toTitleCase()'s own comment above.
   const title = content?.meta?.title || entry?.keyword || 'Untitled Page';
-  const h1Title = toTitleCase(entry?.keyword) || title;
+  const h1Title = pageH1(entry, title);
   // Meta description length safety net — pagePlanner.js now instructs a
   // max-160-char description (and seoValidation.js scores it), but this is
   // the one place that actually SHIPS into the <meta> tag, so it gets its

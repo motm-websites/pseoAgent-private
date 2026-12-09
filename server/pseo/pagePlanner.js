@@ -1,5 +1,6 @@
 import { generateText } from '../lib/aiProvider.js';
 import { linkablePages } from './relatedPages.js';
+import { exactKeywordOf, exactKeywordPromptBlock, applyExactKeyword } from './exactKeyword.js';
 
 const LOG = '[pseo:page-planner]';
 
@@ -112,13 +113,21 @@ export function normalizeOutlineStats(blueprint, stats) {
   return blueprint;
 }
 
+// Requirement 1. The visible H1 is set by the renderers from the keyword
+// (pageH1(), staticPageRenderer.js), never from metaTitle.
+function metaTitleRequirement(entry) {
+  const base = `1. Meta title: "metaTitle" is the page's SEO title (the browser tab, search results and the SEO plugin's title, at most 60 characters). It is NOT the visible H1: the system sets the H1 itself from the page's keyword.`;
+  if (exactKeywordOf(entry)) return `${base} This page has an EXACT KEYWORD (above): metaTitle must start with it exactly, never a question rewrite of it.`;
+  return `${base} For an informational/how-to/question-driven page (page type blog/article/guide, or wherever the primary keyword's real search intent is a question), a natural, grammatically correct QUESTION that represents the primary search intent makes a good metaTitle (for example, in the style of "How Should Manufacturers Identify Growth Gaps in Sales?" — illustrative only, never reuse this exact wording). Do not force a question mark onto a page whose real intent isn't a question (e.g. many comparison/landing pages) — a clear, natural non-question title is correct there.`;
+}
+
 function buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes, resourceMap, wordCountTarget, stats }) {
   const { min: wcMin, max: wcMax } = wordCountTarget || DEFAULT_WORD_RANGE;
   const outlineStatsField = hasStats(stats) ? ', "stats": ["S1", ...]' : '';
   return `You are a senior SEO/content strategist producing a detailed page BLUEPRINT — not the final written content — for one page in a company's programmatic SEO (PSEO) campaign. A later step will write the actual page content directly from this blueprint, so be specific and directive, not vague.
 ${formatRevisionNotesBlock(revisionNotes)}
 
-Target keyword: ${entry?.keyword || 'Not provided'}
+Target keyword: ${entry?.keyword || 'Not provided'}${exactKeywordPromptBlock(entry)}
 Topic/angle: ${entry?.topic || 'Not provided'}
 Page type: ${entry?.page_type || 'Not provided'}
 Planner's SEO notes: ${entry?.seo_notes || 'None'}
@@ -138,17 +147,17 @@ Available resources on this company's own resource page, if any (for the Resourc
 ${formatAvailableResources(resourceMap)}
 
 Your task: produce a page blueprint that satisfies ALL of the following requirements:
-1. H1 = the primary question: "metaTitle" is not just an SEO title, it is ALSO rendered directly as the page's one and only visible H1 (the renderer displays it verbatim, it does not build a separate H1 from anything else). For an informational/how-to/question-driven page (page type blog/article/guide, or wherever the primary keyword's real search intent is a question), phrase metaTitle as a natural, grammatically correct QUESTION that represents the primary search intent (for example, in the style of "How Should Manufacturers Identify Growth Gaps in Sales?" — illustrative only, never reuse this exact wording, generate it fresh from THIS page's own keyword/topic/audience). Do not force a question mark onto a page whose real intent genuinely isn't a question (e.g. many comparison/landing pages) — a clear, natural non-question title is correct there instead. Never a generic topic label when the intent is genuinely a question. This is a real, enforced requirement for an informational page type, not a stylistic suggestion — a non-question metaTitle on an informational page will fail quality review and be sent back for a mandatory revision.
-2. No standalone opening paragraph: the page goes directly from the H1 (metaTitle) into the first H2 section — never a free-standing intro/lead paragraph sitting between them. "answerFirst" is not used as separate rendered content; ignore it for output purposes (kept only for backward compatibility with older readers of this schema).
+${metaTitleRequirement(entry)}
+2. No standalone opening paragraph: the page goes directly from the H1 into the first H2 section — never a free-standing intro/lead paragraph sitting between them. "answerFirst" is not used as separate rendered content; ignore it for output purposes (kept only for backward compatibility with older readers of this schema).
 3. Target total length ${wcMin}-${wcMax} words for the finished page — size the outline's sections (fewer/shorter sections for a smaller target, more/longer ones for a larger target) so a writer following it lands in that range. This is a real constraint the next step will hold to, not a suggestion — do not plan an outline that only makes sense at a substantially different length.
-4. Consistent heading structure: the "outline" array contains ONLY the page's H2 sections, with H3s nested under an H2 where a section needs sub-points. Do NOT include an entry for the H1 in "outline" — the H1 is metaTitle itself (requirement 1 above), handled entirely separately; every outline entry's "level" must be "h2" or "h3", never "h1". Do NOT include an FAQ-shaped entry in "outline" either (e.g. a heading like "Frequently Asked Questions" or "FAQs") — the dedicated "faq" array below (requirement 7) is the ONLY FAQ section this page gets; a second one written into the outline would render as a duplicate FAQ section.
+4. Consistent heading structure: the "outline" array contains ONLY the page's H2 sections, with H3s nested under an H2 where a section needs sub-points. Do NOT include an entry for the H1 in "outline" — the system sets the H1 from the page's keyword, handled entirely separately; every outline entry's "level" must be "h2" or "h3", never "h1". Do NOT include an FAQ-shaped entry in "outline" either (e.g. a heading like "Frequently Asked Questions" or "FAQs") — the dedicated "faq" array below (requirement 7) is the ONLY FAQ section this page gets; a second one written into the outline would render as a duplicate FAQ section.
 5. Explicitly mark where the page needs a statistic/data point or a real example/case study, via "dataOrExample" on the relevant outline entries — don't leave this implicit or skip it.
 6. Identify one primaryKeyword and a short list of secondaryKeywords, and make sure outline entries' keyPoints show where they're used naturally (never keyword-stuffed).
 7. Include EXACTLY ONE dedicated FAQ section, via the "faq" array below — this is the ONLY FAQ content this page gets (see requirement 4's ban on an FAQ-shaped outline entry). Use the competitor "People Also Ask" questions above where they genuinely fit this page's topic, plus add your own where there's a real gap in what's already being asked — each with answerGuidance (guidance for the next step to write from, not a full written answer). Do not repeat a question that the outline sections already cover in depth.
 8. A strong CTA tied to the company's ACTUAL offer from the company data above — never invent an offer. May reference an additional resource (a guide, checklist, spec sheet, template, or whatever's plausible given the company data) alongside the primary action — but this system has NO direct-download mechanism, so "downloadOffer" must be phrased as something the reader can ASK FOR or REQUEST (e.g. "Ask us for our manufacturing growth-gap checklist"), never as something they can click to download directly. If no such resource is genuinely plausible from the company data, leave downloadOffer null rather than inventing one. Also set "prompt": ONE short question (max 70 characters, ending with "?") that this article's reader would answer "yes" to and that the company's actual offer addresses, e.g. "Looking to generate more qualified B2B leads?". It is used as a button label, so no quotes or emojis.
 9. Internal links: point at specific existing pages from the list above where genuinely relevant, plus the homepage — each with real anchor text and a one-line rationale. Never invent a page path that isn't in the list above or "/". Include AT LEAST 4-6 internal links total, spread naturally across different sections of the outline (not clustered in one spot) — but only if at least that many genuinely relevant real pages/paths are available in the list above; if fewer exist, use every genuinely relevant one plus the homepage rather than forcing a count with a weak or repeated match. Every link's anchorText must be genuinely different from every other link's anchorText on this page, even when two links happen to point at the same path — never reuse the exact same anchor text twice.
 10. External citations: for every claim in the outline that needs outside support to be credible/citable (this is for GEO — being cited by AI answer engines), note what kind of source would back it (e.g. "industry report", "government statistics", "peer-reviewed study") — a source TYPE, never a fabricated specific URL, publication, or study.
-11. A metaDescription of AT MOST 160 characters (never longer — it will be truncated by search engines beyond that) that naturally includes the primary keyword exactly once (never stuffed or repeated) and accurately previews THIS specific page's actual content — never a generic description that could apply to any page on the site (metaTitle's own requirement is fully covered by requirement 1 above — it is the H1, not a separate SEO-only field).
+11. A metaDescription of AT MOST 160 characters (never longer — it will be truncated by search engines beyond that) that naturally includes the primary keyword exactly once (never stuffed or repeated) and accurately previews THIS specific page's actual content — never a generic description that could apply to any page on the site (metaTitle's own requirement is requirement 1 above).
 12. Use the competitor research above to find gaps or angles the current top-ranking pages are missing, so this page is built to beat them, not just match them — note that reasoning briefly in whichever outline entry's "purpose" it applies to.
 13. Resource CTA: compare this page's topic/keyword against the "Available resources" list above. If — and only if — one of those resources is GENUINELY relevant to this specific page's topic (not just loosely related to the company in general), set "resourceCta" to an object naming that exact resource: its "title" and "url" copied EXACTLY as they appear in the list above (never altered, never invented, never a URL not in that list), plus a short "relevanceReason" explaining the match. If no resource in the list is genuinely relevant to this page's topic, or the list says none are available, set "resourceCta" to null — do not force a weak match. This is separate from and in addition to the "cta" (requirement 8) — the Resource CTA is never a substitute for the company's own contact/offer CTA.${statsRequirement(stats)}
 
@@ -281,5 +290,8 @@ export async function planPage({ entry, companyData, siteProfile, competitorInsi
       `externalCitations=${Array.isArray(blueprint.externalCitations) ? blueprint.externalCitations.length : 'n/a'} ` +
       `resourceCta=${blueprint.resourceCta ? `"${blueprint.resourceCta.title}"` : 'null'}`
   );
-  return blueprint;
+  // A keyword the user typed is never changed by the AI (exactKeyword.js).
+  const exact = applyExactKeyword(blueprint, entry);
+  if (exact !== blueprint) console.log(`${LOG} exact keyword kept — primaryKeyword="${exact.primaryKeyword}" metaTitle="${exact.metaTitle}"${exact.metaTitle !== blueprint.metaTitle ? ` (AI wrote "${blueprint.metaTitle}")` : ''}`);
+  return exact;
 }

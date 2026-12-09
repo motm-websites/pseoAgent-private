@@ -51,7 +51,25 @@ const REMOVED_REASON = {
   'near-duplicate': 'too similar to',
   'already-in-project': 'already in this project as',
   'already-on-site': 'your website already has this page:',
+  'same-url': 'would get the same page address as',
 };
+
+// Kept but marked for the user to decide (server: bulkKeywords.js dedupeKeywords(),
+// siteInventory.js flagKeywordsOnSite()). Never removed automatically.
+const FLAG_LABEL = {
+  'near-duplicate': 'Similar to another keyword',
+  'similar-in-project': 'Similar to an existing page',
+  'already-on-site': 'Your site may have this',
+};
+
+function FlagBadge({ flag }) {
+  if (!flag) return null;
+  return (
+    <span title={`${FLAG_LABEL[flag.reason] || 'Flagged'}: ${flag.similarTo}`}>
+      <Badge tone="running">{FLAG_LABEL[flag.reason] || 'Flagged'}</Badge>
+    </span>
+  );
+}
 
 let rowSeq = 0;
 const toRow = (k) => ({ ...k, rowId: ++rowSeq });
@@ -173,6 +191,7 @@ export default function PseoAgentAutomatedPages() {
 
   const usable = rows.filter((r) => r.keyword.trim() && !duplicateIds.has(r.rowId));
   const flaggedCount = rows.filter((r) => !r.edited && r.relevance != null && r.relevance < 5).length;
+  const similarCount = rows.filter((r) => r.flag).length;
   const limit = mode === 'drip' ? MAX_DRIP_KEYWORDS : MAX_KEYWORDS;
   const overLimit = usable.length > limit;
   const perDayNum = Math.min(MAX_PER_DAY, Math.max(1, Math.floor(Number(perDay)) || 1));
@@ -180,10 +199,14 @@ export default function PseoAgentAutomatedPages() {
   const totalDays = Math.ceil(usable.length / perDayNum);
 
   function editRow(rowId, keyword) {
-    setRows((rs) => rs.map((r) => (r.rowId === rowId ? { ...r, keyword, edited: true, topic: null } : r)));
+    // Edited by hand: used exactly as written; its old flag no longer applies.
+    setRows((rs) => rs.map((r) => (r.rowId === rowId ? { ...r, keyword, edited: true, exact: true, flag: null, topic: null } : r)));
   }
   function removeRow(rowId) {
     setRows((rs) => rs.filter((r) => r.rowId !== rowId));
+  }
+  function removeMarkedSimilar() {
+    setRows((rs) => rs.filter((r) => !r.flag));
   }
   function removeFlagged() {
     setRows((rs) => rs.filter((r) => r.edited || r.relevance == null || r.relevance >= 5));
@@ -192,14 +215,15 @@ export default function PseoAgentAutomatedPages() {
     e.preventDefault();
     const keyword = newKeyword.trim();
     if (!keyword) return;
-    setRows((rs) => [...rs, toRow({ keyword, edited: true })]);
+    setRows((rs) => [...rs, toRow({ keyword, edited: true, exact: true })]);
     setNewKeyword('');
   }
 
   async function generate() {
     setError('');
     setStarting(true);
-    const keywords = usable.map((r) => ({ keyword: r.keyword.trim(), topic: r.topic || null, page_type: r.page_type || null }));
+    // exact: typed, uploaded or edited by the user (used exactly as written); false only for untouched AI-researched keywords.
+    const keywords = usable.map((r) => ({ keyword: r.keyword.trim(), topic: r.topic || null, page_type: r.page_type || null, exact: r.exact !== false }));
     try {
       // Saved to the project first: the batch is snapshotted from it on start.
       if (!(await prefs.save())) {
@@ -334,11 +358,18 @@ export default function PseoAgentAutomatedPages() {
                       </button>
                     )}
                   </p>
-                  {flaggedCount > 0 && (
-                    <Button variant="secondary" size="sm" onClick={removeFlagged}>
-                      Remove {flaggedCount} that may not fit
-                    </Button>
-                  )}
+                  <div className="flex flex-wrap gap-2">
+                    {similarCount > 0 && (
+                      <Button variant="secondary" size="sm" onClick={removeMarkedSimilar}>
+                        Remove {similarCount} marked similar
+                      </Button>
+                    )}
+                    {flaggedCount > 0 && (
+                      <Button variant="secondary" size="sm" onClick={removeFlagged}>
+                        Remove {flaggedCount} that may not fit
+                      </Button>
+                    )}
+                  </div>
                 </div>
 
                 {showRemoved && (
@@ -360,7 +391,14 @@ export default function PseoAgentAutomatedPages() {
                         onChange={(e) => editRow(r.rowId, e.target.value)}
                         className={`flex-1 min-w-0 text-sm rounded-md border-transparent hover:border-gray-200 focus:border-accent focus:ring-accent px-2 py-1 ${duplicateIds.has(r.rowId) ? 'text-gray-400 line-through' : 'text-gray-800'}`}
                       />
-                      {duplicateIds.has(r.rowId) ? <Badge tone="running">Duplicate</Badge> : <RelevanceBadge row={r} />}
+                      {duplicateIds.has(r.rowId) ? (
+                        <Badge tone="running">Duplicate</Badge>
+                      ) : (
+                        <>
+                          <FlagBadge flag={r.flag} />
+                          <RelevanceBadge row={r} />
+                        </>
+                      )}
                       <button type="button" onClick={() => removeRow(r.rowId)} className="p-1 text-gray-300 hover:text-danger" aria-label={`Remove ${r.keyword}`}>
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

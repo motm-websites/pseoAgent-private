@@ -13,7 +13,7 @@ import { renderRelatedPagesHtml } from './relatedPages.js';
 import { placeImagesInSections } from './imagePlacement.js';
 import { applyStatCitations, stripStatRefs, renderDataSourcesHtml } from './statCitations.js';
 import { isDefaultPresentation, hasSidebar, buildTocNavHtml, buildSidebarHtml, buildCtaCardHtml, buildFloatingCtaHtml, buildLayoutCss } from './pageLayout.js';
-import { toTitleCase } from './staticPageRenderer.js';
+import { pageH1 } from './staticPageRenderer.js';
 
 const ROUTE_PREFIX = 'pseo';
 
@@ -212,7 +212,7 @@ function isSafeHref(href) {
 // direction in every renderer).
 function buildBody({ content, entry, siteProfile }) {
   const meta = content?.meta || {};
-  const title = toTitleCase(entry?.keyword) || meta.title || '';
+  const title = pageH1(entry, meta.title || '');
   const sections = placeImagesInSections(content?.sections || [], content?.images).filter((s) => !isFaqHeading(s?.heading) && !isReferencesHeading(s?.heading));
   const references = sanitizeReferences(content?.references);
   const faq = (content?.faq || []).filter((f) => f?.question && f?.answerHtml);

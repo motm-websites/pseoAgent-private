@@ -292,6 +292,7 @@ export async function analyzeAndRunPseo({
   deploymentConfig,
   deploymentToken,
   keywordInput,
+  aiSuggest,
   aiProvider,
   aiModel,
   resourcePageUrl,
@@ -311,6 +312,8 @@ export async function analyzeAndRunPseo({
       deploymentConfig: deploymentMethod ? deploymentConfig : undefined,
       deploymentToken: deploymentMethod ? deploymentToken : undefined,
       keywordInput: keywordInput || undefined,
+      // Typed keywords are used exactly as written unless this is ticked.
+      aiSuggest: aiSuggest || undefined,
       aiProvider: aiProvider || undefined,
       aiModel: aiModel || undefined,
       // Resource-Based CTA feature, Phase 1 (optional — crawled once at
@@ -351,7 +354,7 @@ export async function fetchPseoPlans(projectId) {
 // does NOT start generation — same mandatory-review-gate contract as
 // analyzeAndRunPseo: the caller navigates to /projects/:id/review with the
 // returned { plan, entries } before anything is generated or published.
-export async function planNextPseoBatch({ projectId, keywordInput, pagesToGenerate }) {
+export async function planNextPseoBatch({ projectId, keywordInput, pagesToGenerate, aiSuggest }) {
   const res = await fetch(`${API_BASE}/api/pseo/plans`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
@@ -359,6 +362,7 @@ export async function planNextPseoBatch({ projectId, keywordInput, pagesToGenera
       projectId,
       keywordInput: keywordInput || undefined,
       pagesToGenerate,
+      aiSuggest: aiSuggest || undefined,
     }),
   });
   const data = await res.json();
