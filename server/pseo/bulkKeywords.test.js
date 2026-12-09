@@ -23,8 +23,8 @@ test('CSV with a keyword header uses that column, topic and page type', async ()
   const csv = 'Topic,Keyword,Page Type\nCosts,boiler repair cost,guide\n,boiler service,\n';
   const { candidates } = await parseKeywordFile({ buffer: Buffer.from(csv), filename: 'k.csv' });
   assert.deepEqual(candidates, [
-    { keyword: 'boiler repair cost', topic: 'Costs', page_type: 'guide' },
-    { keyword: 'boiler service', topic: null, page_type: null },
+    { keyword: 'boiler repair cost', topic: 'Costs', page_type: 'guide', exact: true },
+    { keyword: 'boiler service', topic: null, page_type: null, exact: true },
   ]);
 });
 
@@ -33,10 +33,11 @@ test('CSV without a header: every row is a keyword, first column', async () => {
   assert.deepEqual(candidates.map((c) => c.keyword), ['roof repair', 'roof leak fix']);
 });
 
-test('TXT: one per line, bullet lists and comma lists both work, paragraphs skipped', async () => {
-  const txt = 'Keywords\n- solar panel cost\n2. solar installer near me\nsolar battery, solar inverter repair\n\nThis is a long sentence that explains what the company does and is definitely not a keyword at all.\n';
+test('TXT: one keyword per line exactly as written (a comma is part of it), list markers stripped, paragraphs skipped', async () => {
+  const txt = 'Keywords\n- solar panel cost\n2. solar installer near me\nplumber, pune\n3-phase motor price\n\nThis is a long sentence that explains what the company does and is definitely not a keyword at all.\n';
   const { candidates, warnings } = await parseKeywordFile({ buffer: Buffer.from(txt), filename: 'k.txt' });
-  assert.deepEqual(candidates.map((c) => c.keyword), ['solar panel cost', 'solar installer near me', 'solar battery', 'solar inverter repair']);
+  assert.deepEqual(candidates.map((c) => c.keyword), ['solar panel cost', 'solar installer near me', 'plumber, pune', '3-phase motor price']);
+  assert.ok(candidates.every((c) => c.exact === true), 'uploaded keywords are used exactly');
   assert.equal(warnings.length, 1);
 });
 
@@ -71,7 +72,7 @@ test('unsupported and empty files give a clear error', async () => {
   await assert.rejects(parseKeywordFile({ buffer: Buffer.from('keyword\n'), filename: 'k.csv' }), /No keywords found/);
 });
 
-test('dedupe removes exact, filler-word and word-order duplicates, keeps distinct ones', () => {
+test('dedupe removes only exact duplicates (and same-address ones); filler-word / word-order near-duplicates are kept and flagged', () => {
   const { kept, removed } = dedupeKeywords(
     [
       { keyword: 'plumber in pune' },
@@ -80,11 +81,19 @@ test('dedupe removes exact, filler-word and word-order duplicates, keeps distinc
       { keyword: 'pune plumbers' },
       { keyword: 'plumber in mumbai' },
       { keyword: 'leak repair cost' },
+      { keyword: 'plumber, in pune' },
+      { keyword: 'leak repair costs' },
     ],
     ['Leak Repair Cost']
   );
-  assert.deepEqual(kept.map((k) => k.keyword), ['plumber in pune', 'plumber in mumbai']);
-  assert.deepEqual(removed.map((r) => r.reason), ['duplicate', 'near-duplicate', 'near-duplicate', 'already-in-project']);
+  assert.deepEqual(kept.map((k) => k.keyword), ['plumber in pune', 'best plumber pune', 'pune plumbers', 'plumber in mumbai', 'leak repair costs']);
+  assert.deepEqual(kept.map((k) => k.flag?.reason || null), [null, 'near-duplicate', 'near-duplicate', null, 'similar-in-project']);
+  assert.equal(kept[1].flag.similarTo, 'plumber in pune');
+  assert.deepEqual(removed.map((r) => [r.keyword, r.reason]), [
+    ['Plumber in Pune', 'duplicate'],
+    ['leak repair cost', 'already-in-project'],
+    ['plumber, in pune', 'same-url'],
+  ]);
 });
 
 test('template warning when many keywords differ by one word', () => {
@@ -155,8 +164,10 @@ test('start validation: limits, cleaning and page types', () => {
   assert.equal(validateBulkStartKeywords(Array.from({ length: MAX_BULK_KEYWORDS + 1 }, (_, i) => `k${i}`)).ok, false);
   const r = validateBulkStartKeywords(['  a keyword ', { keyword: 'b keyword', topic: 'T', page_type: 'Guide' }, { keyword: 'c', page_type: 'weird' }, '']);
   assert.deepEqual(r.items, [
-    { keyword: 'a keyword', topic: null, page_type: null },
-    { keyword: 'b keyword', topic: 'T', page_type: 'guide' },
-    { keyword: 'c', topic: null, page_type: null },
+    { keyword: 'a keyword', topic: null, page_type: null, exact: true },
+    { keyword: 'b keyword', topic: 'T', page_type: 'guide', exact: true },
+    { keyword: 'c', topic: null, page_type: null, exact: true },
   ]);
+  // Only an untouched AI-researched keyword is not exact.
+  assert.equal(validateBulkStartKeywords([{ keyword: 'ai keyword', exact: false }]).items[0].exact, false);
 });

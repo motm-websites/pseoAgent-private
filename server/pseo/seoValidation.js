@@ -364,7 +364,8 @@ function validateSeo({ content, blueprint, entry, siteProfile, resourceMap }) {
   // is actually about — a real, checkable inconsistency, not a duplicate of
   // the title/heading keyword checks above (those check keyword-in-content,
   // this checks keyword-vs-keyword).
-  if (entry?.keyword && blueprint?.primaryKeyword) {
+  // Not for a typed (exact) keyword: primaryKeyword is forced to it (exactKeyword.js).
+  if (entry?.keyword && blueprint?.primaryKeyword && !entry?.exact_keyword) {
     const entryKeywordNorm = normalizeText(entry.keyword);
     const blueprintKeywordNorm = normalizeText(blueprint.primaryKeyword);
     if (entryKeywordNorm !== blueprintKeywordNorm && wordOverlapSimilarity(entryKeywordNorm, blueprintKeywordNorm) < 0.5) {

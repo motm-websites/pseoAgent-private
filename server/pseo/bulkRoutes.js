@@ -8,7 +8,7 @@ import { startResumeRun, isAutoRunActive, BULK_PLAN_STATUS, DRIP_WAITING_STATUS 
 import { checkBatchCredits } from '../billing/creditCharge.js';
 import { snapshotGenerationOptions, saveGenerationOptions } from './generationOptions.js';
 import { isAdminUser } from '../lib/admin.js';
-import { listSitePages, removeKeywordsOnSite, sitePagePhrases } from './siteInventory.js';
+import { listSitePages, flagKeywordsOnSite, sitePagePhrases } from './siteInventory.js';
 import {
   MAX_DRIP_KEYWORDS,
   DRIP_ENABLED,
@@ -171,11 +171,10 @@ router.post('/prepare', upload.single('file'), async (req, res) => {
       webSearchUsed = r.webSearchUsed;
     }
     job.step = 'Checking keywords against your existing pages';
-    const onSite = removeKeywordsOnSite(keywords, sitePages.pages);
-    keywords = onSite.kept;
-    removed = [...removed, ...onSite.removed];
+    const onSite = flagKeywordsOnSite(keywords, sitePages.pages);
+    keywords = onSite.items;
     if (sitePages.note) warnings.unshift(sitePages.note);
-    else if (onSite.removed.length) warnings.unshift(`${onSite.removed.length} keyword(s) were removed because your website already has a page about them (checked ${sitePages.pages.length} existing pages).`);
+    else if (onSite.flagged) warnings.unshift(`${onSite.flagged} keyword(s) look like pages your website already has (checked ${sitePages.pages.length} existing pages). They are marked below; remove them or keep them.`);
     job.step = 'Checking each keyword fits your site';
     const rel = await checkRelevance({ site, items: keywords, aiConfig });
     job.result = { source, keywords: rel.items, removed, warnings: [...warnings, ...rel.warnings], webSearchUsed, maxKeywords: MAX_BULK_KEYWORDS, maxDripKeywords: MAX_DRIP_KEYWORDS, tooMany, sitePagesChecked: sitePages.pages.length, sitePagesSource: sitePages.source };
@@ -261,6 +260,8 @@ async function createBulkPlan({ project, userId, keywords, maxKeywords, drip = f
     project_id: project.id,
     user_id: userId,
     keyword: k.keyword,
+    // Typed/uploaded/edited by the user: used exactly as written (exactKeyword.js).
+    exact_keyword: k.exact === false ? null : k.keyword,
     topic: k.topic || null,
     page_type: k.page_type || null,
     status: drip ? 'pending' : 'approved',

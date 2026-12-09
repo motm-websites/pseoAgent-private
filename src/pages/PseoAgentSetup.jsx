@@ -3,6 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { Search, GitBranch, CheckCircle2, XCircle, Loader2, KeyRound, Server, ArrowLeft, Sparkles, Rocket } from 'lucide-react';
 import { analyzeAndRunPseo, fetchAiConfig } from '../api.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
+import KeywordsInput, { aiPlansKeywords, countTypedKeywords } from '../components/pseo-agent/KeywordsInput.jsx';
 import DeploymentMethodFields, {
   DEPLOYMENT_METHODS,
   EMPTY_DEPLOYMENT_FORMS,
@@ -88,6 +89,7 @@ export default function PseoAgentSetup() {
   const [websiteUrl, setWebsiteUrl] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [keywordInput, setKeywordInput] = useState('');
+  const [aiSuggest, setAiSuggest] = useState(false);
   // Resource-Based CTA feature, Phase 1 — optional. Crawled once server-side
   // at submit time and stored on the project; no CTA generation happens
   // from this yet (see pseoRoutes.js's POST /analyze-and-run).
@@ -213,6 +215,7 @@ export default function PseoAgentSetup() {
         token,
         pagesToGenerate,
         keywordInput: keywordInput.trim() || undefined,
+        aiSuggest,
         aiProvider,
         aiModel,
         resourcePageUrl: resourcePageUrl.trim() || undefined,
@@ -301,14 +304,7 @@ export default function PseoAgentSetup() {
                   helperText="Leave blank and we'll use your site's own title."
                 />
 
-                <Field
-                  label="Keyword / topic (optional)"
-                  placeholder='e.g. "lead generation for manufacturing in Pune" or "how to grow a business"'
-                  value={keywordInput}
-                  onChange={(e) => setKeywordInput(e.target.value)}
-                  disabled={submitting}
-                  helperText='Leave blank to use automatic keyword discovery from your site. If provided, we analyze what kind of input this is first — a service/industry/location combination becomes several keyword opportunities; a specific question or problem becomes one page (more only if genuinely different intents apply). Either way, you review and finalize the keywords before anything is generated.'
-                />
+                <KeywordsInput value={keywordInput} onChange={setKeywordInput} aiSuggest={aiSuggest} onAiSuggestChange={setAiSuggest} disabled={submitting} />
 
                 <Field
                   label="Resource Page URL (optional)"
@@ -471,12 +467,13 @@ export default function PseoAgentSetup() {
               </div>
 
               <div className="border-t border-gray-100 pt-6 max-w-[12rem]">
+                {/* Typed keywords make one page each; the count is only for AI-planned keywords. */}
                 <Field
                   as="select"
                   label="Number of pages to generate"
-                  value={pagesToGenerate}
+                  value={aiPlansKeywords(keywordInput, aiSuggest) ? pagesToGenerate : Math.min(countTypedKeywords(keywordInput), 20) || 1}
                   onChange={(e) => setPagesToGenerate(Number(e.target.value))}
-                  disabled={submitting}
+                  disabled={submitting || !aiPlansKeywords(keywordInput, aiSuggest)}
                 >
                   {PAGE_COUNT_VALUES.map((n) => (
                     <option key={n} value={n}>
@@ -492,7 +489,7 @@ export default function PseoAgentSetup() {
 
               {status === 'error' && serverError && <Alert tone="danger">{serverError}</Alert>}
 
-              <Button type="submit" size="lg" loading={status === 'loading'} disabled={submitting} fullWidth>
+              <Button type="submit" size="lg" loading={status === 'loading'} disabled={submitting || (!aiSuggest && countTypedKeywords(keywordInput) > 20)} fullWidth>
                 {status === 'loading' ? 'Analyzing…' : 'Analyze Website'}
               </Button>
 

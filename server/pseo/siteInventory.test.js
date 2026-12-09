@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { slugText, parseSitemap, listSitePages, removeKeywordsOnSite, siteOrigin, sitePagePhrases } from './siteInventory.js';
+import { slugText, parseSitemap, listSitePages, flagKeywordsOnSite, siteOrigin, sitePagePhrases } from './siteInventory.js';
 
 test('siteOrigin accepts bare domains', () => {
   assert.equal(siteOrigin('www.motm.tech/'), 'https://www.motm.tech');
@@ -62,7 +62,7 @@ test('listSitePages reports when the site cannot be read', async () => {
   assert.ok(r.note);
 });
 
-test('removeKeywordsOnSite drops keywords the site already has a page for', () => {
+test('flagKeywordsOnSite flags (never removes) keywords the site already has a page for', () => {
   const pages = [
     { url: 'https://a.com/services/b2b-lead-generation/', text: 'b2b lead generation' },
     { url: 'https://a.com/blog/cold-email-tips-for-sales/', text: 'cold email tips for sales' },
@@ -75,11 +75,15 @@ test('removeKeywordsOnSite drops keywords the site already has a page for', () =
     { keyword: 'lead generation for manufacturing companies in pune' },
     { keyword: 'linkedin outreach agency' },
   ];
-  const { kept, removed } = removeKeywordsOnSite(items, pages);
-  assert.deepEqual(removed.map((r) => r.keyword), ['b2b lead generation services', 'best b2b lead generation', 'cold email tips']);
-  assert.equal(removed[0].reason, 'already-on-site');
-  assert.equal(removed[0].similarTo, 'https://a.com/services/b2b-lead-generation/');
-  assert.deepEqual(kept.map((k) => k.keyword), ['lead generation for manufacturing companies in pune', 'linkedin outreach agency']);
+  const { items: out, flagged } = flagKeywordsOnSite(items, pages);
+  assert.equal(out.length, items.length, 'nothing removed');
+  assert.equal(flagged, 3);
+  assert.deepEqual(out.filter((k) => k.flag).map((k) => k.keyword), ['b2b lead generation services', 'best b2b lead generation', 'cold email tips']);
+  assert.equal(out[0].flag.reason, 'already-on-site');
+  assert.equal(out[0].flag.similarTo, 'https://a.com/services/b2b-lead-generation/');
+  // An earlier near-duplicate flag is kept.
+  const [first] = flagKeywordsOnSite([{ keyword: 'cold email tips', flag: { reason: 'near-duplicate', similarTo: 'x' } }], pages).items;
+  assert.equal(first.flag.reason, 'near-duplicate');
 });
 
 test('sitePagePhrases gives unique slug phrases', () => {

@@ -5,6 +5,7 @@ import * as cheerio from 'cheerio';
 import OpenAI from 'openai';
 import { generateText, defaultModelFor, validateProviderModel } from '../lib/aiProvider.js';
 import { recordUsage } from '../lib/aiUsage.js';
+import { slugifyForFile } from './staticPageRenderer.js';
 
 // "Automated pages" (bulk) — keyword intake for big batches (up to
 // MAX_BULK_KEYWORDS pages in one go, vs. 20 for the normal flows).
@@ -14,8 +15,8 @@ import { recordUsage } from '../lib/aiUsage.js';
 //   2. researchKeywords(): no file — OpenAI reads the site and searches the
 //      web (Responses API web_search tool, so it does NOT depend on SerpAPI)
 //      and proposes ~100 keywords.
-// Both lists then go through dedupeKeywords() (exact + near-duplicate
-// removal, plus a "same template, one word swapped" warning — Google's
+// Both lists then go through dedupeKeywords() (exact duplicates removed,
+// near-duplicates flagged, plus a "same template, one word swapped" warning — Google's
 // scaled-content-abuse policy) and checkRelevance() (one AI call that scores
 // each keyword against the site). Nothing here writes to the database.
 
@@ -44,16 +45,21 @@ export const SUPPORTED_EXTENSIONS = ['csv', 'xlsx', 'docx', 'txt'];
 // Cleaning
 // ---------------------------------------------------------------------------
 
-// Strips list bullets, numbering and wrapping quotes; collapses spaces.
-// Returns '' for anything that isn't a usable keyword.
+// Strips a real list marker ("1. ", "1) ", "- ", "* ", "• ": a marker
+// followed by a space) and one pair of wrapping quotes; collapses spaces.
+// The keyword itself is never touched: "3-phase motor", "12-volt charger" and
+// "2024: SEO trends" stay exactly as typed. Returns '' when nothing is left.
+const LIST_MARKER = /^(?:\d{1,4}[.)]|[-*•·▪◦‣–—])\s+/;
+const WRAPPING_QUOTES = /^["'“‘`](.*)["'”’`]$/;
 export function cleanKeyword(raw) {
   let s = String(raw ?? '')
     .replace(/[​-‍﻿]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  s = s.replace(/^(?:[-*•·▪◦‣–—]+|\(?\d{1,4}[.)\]:-])\s*/, '');
-  s = s.replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, '').trim();
-  return s;
+  s = s.replace(LIST_MARKER, '');
+  const quoted = WRAPPING_QUOTES.exec(s);
+  if (quoted) s = quoted[1];
+  return s.trim();
 }
 
 function looksLikeKeyword(s) {
@@ -92,16 +98,14 @@ export function rowsToCandidates(rows) {
   return out;
 }
 
-// Plain lines (txt, docx) → candidates. A line holding several comma- or
-// semicolon-separated short phrases is split into them.
+// Plain lines (txt, docx) → candidates: one keyword per line, exactly as
+// written. A comma or semicolon is part of the keyword ("plumber, pune" is
+// one keyword), never a separator.
 export function linesToCandidates(text) {
   const out = [];
   for (const line of String(text || '').split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (!trimmed) continue;
-    const parts = /[;,]/.test(trimmed) ? trimmed.split(/[;,]/).map((p) => p.trim()).filter(Boolean) : [trimmed];
-    const allShort = parts.every((p) => p.split(/\s+/).length <= 8);
-    for (const p of parts.length > 1 && allShort ? parts : [trimmed]) out.push({ keyword: p, topic: null, page_type: null });
+    if (trimmed) out.push({ keyword: trimmed, topic: null, page_type: null });
   }
   return out;
 }
@@ -199,7 +203,8 @@ export async function parseKeywordFile({ buffer, filename }) {
       tooLong++;
       continue;
     }
-    candidates.push({ ...c, keyword });
+    // Typed/uploaded by the user: used exactly as written (exact_keyword).
+    candidates.push({ ...c, keyword, exact: true });
   }
   if (tooLong) warnings.push(`Skipped ${tooLong} line(s) that look like sentences or paragraphs rather than keywords.`);
   if (!candidates.length) throw new Error('No keywords found in this file. Put one keyword per line (or per row in the first column).');
@@ -247,37 +252,47 @@ export function jaccard(a, b) {
 const NEAR_DUPLICATE_THRESHOLD = 0.8;
 
 // items: [{ keyword, ... }]; existing: keywords already in this project.
-// Keeps the first of each duplicate group, in the order given.
+// Only true duplicates are removed: the same keyword (ignoring case) or one
+// that would get the same page address (slugifyForFile(): "plumber, pune" and
+// "plumber pune" would overwrite each other). Near-duplicates are kept and
+// flagged for the user to decide: item.flag = { reason: 'near-duplicate' |
+// 'similar-in-project', similarTo }.
 // Returns { kept, removed: [{ keyword, reason, similarTo }], warnings }.
-export function dedupeKeywords(items, existing = []) {
-  const existingList = (existing || []).map((k) => ({ keyword: k, core: coreTokens(keywordTokens(k)), exact: String(k || '').trim().toLowerCase() }));
-  const existingExact = new Map(existingList.map((e) => [e.exact, e.keyword]));
+// `clean: false` keeps each keyword exactly as given (trim only), for the
+// keyword box of Create new pages / Setup.
+export function dedupeKeywords(items, existing = [], { clean = true } = {}) {
+  const meta = (k) => {
+    const core = coreTokens(keywordTokens(k));
+    return { keyword: k, core, coreKey: [...new Set(core)].sort().join(' '), exact: String(k || '').trim().toLowerCase(), slug: slugifyForFile(k) };
+  };
+  const existingList = (existing || []).filter(Boolean).map(meta);
   const kept = [];
   const keptMeta = [];
   const removed = [];
   for (const item of items || []) {
-    const keyword = cleanKeyword(item?.keyword);
+    const keyword = clean ? cleanKeyword(item?.keyword) : String(item?.keyword ?? '').trim();
     if (!keyword) continue;
-    const exact = keyword.toLowerCase();
-    const core = coreTokens(keywordTokens(keyword));
-    const coreKey = [...new Set(core)].sort().join(' ');
+    const m = meta(keyword);
 
-    if (existingExact.has(exact)) {
-      removed.push({ keyword, reason: 'already-in-project', similarTo: existingExact.get(exact) });
+    const sameInProject = existingList.find((e) => e.exact === m.exact) || existingList.find((e) => e.slug === m.slug);
+    if (sameInProject) {
+      removed.push({ keyword, reason: sameInProject.exact === m.exact ? 'already-in-project' : 'same-url', similarTo: sameInProject.keyword });
       continue;
     }
-    const existingHit = existingList.find((e) => [...new Set(e.core)].sort().join(' ') === coreKey);
-    if (existingHit) {
-      removed.push({ keyword, reason: 'already-in-project', similarTo: existingHit.keyword });
+    const sameInList = keptMeta.find((k) => k.exact === m.exact) || keptMeta.find((k) => k.slug === m.slug);
+    if (sameInList) {
+      removed.push({ keyword, reason: sameInList.exact === m.exact ? 'duplicate' : 'same-url', similarTo: sameInList.keyword });
       continue;
     }
-    const dupe = keptMeta.find((k) => k.exact === exact || k.coreKey === coreKey || jaccard(k.core, core) >= NEAR_DUPLICATE_THRESHOLD);
-    if (dupe) {
-      removed.push({ keyword, reason: dupe.exact === exact ? 'duplicate' : 'near-duplicate', similarTo: dupe.keyword });
-      continue;
-    }
-    keptMeta.push({ keyword, exact, core, coreKey });
-    kept.push({ ...item, keyword });
+    const similarInList = keptMeta.find((k) => k.coreKey === m.coreKey || jaccard(k.core, m.core) >= NEAR_DUPLICATE_THRESHOLD);
+    const similarInProject = !similarInList && existingList.find((e) => e.coreKey === m.coreKey);
+    const flag = similarInList
+      ? { reason: 'near-duplicate', similarTo: similarInList.keyword }
+      : similarInProject
+        ? { reason: 'similar-in-project', similarTo: similarInProject.keyword }
+        : null;
+    keptMeta.push(m);
+    kept.push({ ...item, keyword, ...(flag ? { flag } : {}) });
   }
   return { kept, removed, warnings: templateWarnings(kept) };
 }
@@ -388,7 +403,7 @@ function toCandidates(parsed) {
   for (const k of parsed?.keywords || []) {
     const keyword = cleanKeyword(k?.keyword).toLowerCase();
     if (!keyword || !looksLikeKeyword(keyword)) continue;
-    out.push({ keyword, topic: String(k?.topic || '').trim() || null, page_type: String(k?.page_type || '').trim() || null, why: String(k?.why || '').trim() || null });
+    out.push({ keyword, topic: String(k?.topic || '').trim() || null, page_type: String(k?.page_type || '').trim() || null, why: String(k?.why || '').trim() || null, exact: false }); // AI-researched: not typed by the user
   }
   return out;
 }
@@ -518,7 +533,8 @@ export function validateBulkStartKeywords(keywords, { max = MAX_BULK_KEYWORDS } 
     if (keyword.length > MAX_KEYWORD_LENGTH) return { ok: false, error: `This keyword is too long: "${keyword.slice(0, 60)}…"` };
     const topic = typeof k === 'object' && k?.topic ? String(k.topic).trim().slice(0, 300) : null;
     const pageType = typeof k === 'object' && k?.page_type ? String(k.page_type).trim().toLowerCase() : null;
-    items.push({ keyword, topic: topic || null, page_type: PAGE_TYPES.has(pageType) ? pageType : null });
+    // exact: the user typed/uploaded/edited it (stored as exact_keyword); false for AI-researched keywords.
+    items.push({ keyword, topic: topic || null, page_type: PAGE_TYPES.has(pageType) ? pageType : null, exact: typeof k === 'string' || k?.exact !== false });
   }
   if (!items.length) return { ok: false, error: 'Add at least one keyword.' };
   return { ok: true, items };

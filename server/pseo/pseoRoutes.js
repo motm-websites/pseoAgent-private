@@ -54,7 +54,8 @@ import { planRerender } from './targetChoice.js';
 import { captureSiteShell, saveSiteShell, loadSiteShell, rerenderSummary, staticPagesToRerender, ensureSiteShell, projectUsesShell, captureAllShells, retryPagesNotOnShell } from './siteShell.js';
 import { isCreditAdmin } from '../billing/creditService.js';
 import { pickSourceTarget, pickDeploymentTarget } from './publishTargets.js';
-import { renderStaticHtmlPage } from './staticPageRenderer.js';
+import { renderStaticHtmlPage, slugifyForFile } from './staticPageRenderer.js';
+import { typedKeywordEntries, withFlags } from './typedKeywords.js';
 import { chargeSectionRewrite, checkBatchCredits, InsufficientCreditsError } from '../billing/creditCharge.js';
 
 const router = createRouter();
@@ -362,7 +363,7 @@ router.post('/plans', async (req, res) => {
   // looking keywordInput/pageCount handling below in this file — that route
   // is untouched on purpose; a few duplicated lines here carry zero risk to
   // it, whereas extracting a shared helper would mean editing its body too.
-  const { projectId, keywordInput, pagesToGenerate } = req.body;
+  const { projectId, keywordInput, pagesToGenerate, aiSuggest } = req.body;
   // DIAGNOSTIC (temporary — see the PSEO-hang investigation): confirms the
   // request is even reaching this handler at all, and with what identity.
   console.log(`[pseo:plans] request received — projectId=${projectId} userId=${req.user?.id}`);
@@ -436,6 +437,15 @@ router.post('/plans', async (req, res) => {
     const trimmedKeywordInput = keywordInput && String(keywordInput).trim();
     const aiConfig = buildAiConfig(project);
 
+    // Typed keywords are used exactly as written (typedKeywords.js); the AI
+    // plans keywords only for an empty box or "Let AI suggest keywords".
+    let typed = null;
+    if (trimmedKeywordInput && !aiSuggest) {
+      typed = typedKeywordEntries(trimmedKeywordInput, existingKeywords);
+      if (typed.error) return res.status(400).json({ error: typed.error, removed: typed.removed || [] });
+      console.log(`[pseo:plans] ${typed.entries.length} typed keyword(s), used exactly as written — removed=${typed.removed.length} flagged=${typed.entries.filter((e) => e.flag).length}`);
+    }
+
     // --- Content Gap Analysis stage (additive, CLAUDE.md §14) ---
     // Runs BEFORE the planner call below, but ONLY when the caller didn't
     // supply their own keywords — mirrors POST /analyze-and-run's own
@@ -451,7 +461,7 @@ router.post('/plans', async (req, res) => {
     // existing, working plan generation.
     let gapAnalysis = null;
     let inputAnalysis = null;
-    if (trimmedKeywordInput) {
+    if (trimmedKeywordInput && !typed) {
       try {
         console.log(`[pseo:plans] analyzing user-provided input — projectId=${projectId} input="${trimmedKeywordInput}"`);
         inputAnalysis = await analyzeUserInput(trimmedKeywordInput, aiConfig);
@@ -459,7 +469,7 @@ router.post('/plans', async (req, res) => {
         console.error('[pseo:plans] analyzeUserInput failed unexpectedly — falling back to automatic discovery:', err);
       }
     }
-    if (!trimmedKeywordInput || !inputAnalysis) {
+    if (!typed && (!trimmedKeywordInput || !inputAnalysis)) {
       try {
         const siteProfile = await readSiteProfile(project);
         gapAnalysis = await analyzeContentGaps({ project, siteProfile, existingEntries: priorEntries || [] });
@@ -472,8 +482,8 @@ router.post('/plans', async (req, res) => {
       }
     }
 
-    let entries;
-    try {
+    let entries = typed?.entries;
+    if (!typed) try {
       console.log(
         `[pseo:plans] calling generatePlan — monthIndex=${monthIndex} existingKeywords=${existingKeywords.length} pageCount=${pageCount} hasKeywordInput=${!!inputAnalysis}`
       );
@@ -517,6 +527,7 @@ router.post('/plans', async (req, res) => {
           project_id: projectId,
           user_id: req.user.id,
           keyword: entry.keyword,
+          exact_keyword: entry.exact_keyword || null,
           topic: entry.topic,
           page_type: entry.page_type,
           seo_notes: entry.seo_notes,
@@ -532,7 +543,7 @@ router.post('/plans', async (req, res) => {
     }
     console.log(`[pseo:plans] entries inserted — count=${insertedEntries.length}, responding 200`);
 
-    res.json({ plan, entries: insertedEntries });
+    res.json({ plan, entries: typed ? withFlags(insertedEntries, typed.entries) : insertedEntries, ...(typed ? { removed: typed.removed, warnings: typed.warnings } : {}) });
   } catch (err) {
     // DIAGNOSTIC: catch-all so an unexpected throw anywhere above (a bug, a
     // client library throwing instead of returning {error}, etc.) can never
@@ -1918,17 +1929,22 @@ router.post('/entries/upload', upload.single('file'), async (req, res) => {
     return res.status(500).json({ error: existingError.message });
   }
   const existingKeywords = new Set((existingEntries || []).map((e) => (e.keyword || '').trim().toLowerCase()));
+  // Two keywords with the same page address would overwrite each other's page.
+  const existingSlugs = new Set((existingEntries || []).filter((e) => e.keyword).map((e) => slugifyForFile(e.keyword)));
 
   const toInsert = [];
   const seenInBatch = new Set();
+  const seenSlugs = new Set();
   let duplicates = 0;
   for (const candidate of candidates) {
     const normalized = candidate.keyword.trim().toLowerCase();
-    if (existingKeywords.has(normalized) || seenInBatch.has(normalized)) {
+    const slug = slugifyForFile(candidate.keyword);
+    if (existingKeywords.has(normalized) || seenInBatch.has(normalized) || existingSlugs.has(slug) || seenSlugs.has(slug)) {
       duplicates++;
       continue;
     }
     seenInBatch.add(normalized);
+    seenSlugs.add(slug);
     toInsert.push(candidate);
   }
 
@@ -1954,6 +1970,7 @@ router.post('/entries/upload', upload.single('file'), async (req, res) => {
         project_id: projectId,
         user_id: req.user.id,
         keyword: c.keyword,
+        exact_keyword: c.keyword, // uploaded by the user: used exactly as written
         topic: c.topic,
         page_type: c.page_type,
         status: 'pending',
@@ -2299,6 +2316,12 @@ router.patch('/entries/:id', async (req, res) => {
   if (!Object.keys(updates).length) {
     return res.status(400).json({ error: 'No editable fields provided' });
   }
+  // A keyword the user edits by hand is used exactly as written (exactKeyword.js).
+  if (typeof updates.keyword === 'string') {
+    updates.keyword = updates.keyword.trim();
+    if (!updates.keyword) return res.status(400).json({ error: 'keyword cannot be empty' });
+    updates.exact_keyword = updates.keyword;
+  }
 
   // Scoped to the caller's own entry — an id belonging to another user 404s
   // exactly like a nonexistent one, same convention used everywhere else in
@@ -2611,6 +2634,7 @@ router.post('/analyze-and-run', async (req, res) => {
     deploymentToken,
     pageUrlTemplate,
     keywordInput,
+    aiSuggest,
     aiProvider,
     aiModel,
     resourcePageUrl,
@@ -2618,6 +2642,11 @@ router.post('/analyze-and-run', async (req, res) => {
     contentPreferences,
   } = req.body || {};
   if (!websiteUrl) return res.status(400).json({ error: 'websiteUrl is required' });
+  // Typed keywords are used exactly as written (typedKeywords.js); checked
+  // before anything is created. The AI plans keywords only for an empty box
+  // or "Let AI suggest keywords".
+  const typed = keywordInput && String(keywordInput).trim() && !aiSuggest ? typedKeywordEntries(keywordInput, []) : null;
+  if (typed?.error) return res.status(400).json({ error: typed.error, stage: 'keywords' });
   const methodError = validatePublishMethod(method);
   if (methodError) return res.status(400).json({ error: methodError });
 
@@ -2848,7 +2877,10 @@ router.post('/analyze-and-run', async (req, res) => {
   let inputAnalysis = null;
   let planEntries;
   try {
-    if (trimmedKeywordInput) {
+    if (typed) {
+      planEntries = typed.entries;
+      console.log(`[pseo:analyze-and-run] ${planEntries.length} typed keyword(s), used exactly as written — projectId=${project.id}`);
+    } else if (trimmedKeywordInput) {
       console.log(`[pseo:analyze-and-run] analyzing user-provided input — projectId=${project.id} input="${trimmedKeywordInput}"`);
       inputAnalysis = await analyzeUserInput(trimmedKeywordInput, aiConfig);
       planEntries = await generatePlan(
@@ -2924,6 +2956,7 @@ router.post('/analyze-and-run', async (req, res) => {
         project_id: project.id,
         user_id: req.user.id,
         keyword: entry.keyword,
+        exact_keyword: entry.exact_keyword || null,
         topic: entry.topic,
         page_type: entry.page_type,
         seo_notes: entry.seo_notes,
@@ -2956,7 +2989,7 @@ router.post('/analyze-and-run', async (req, res) => {
     pagesToGenerate: pageCount,
     wordCountTarget: validatedWordCountTarget,
     plan,
-    entries: insertedEntries,
+    entries: typed ? withFlags(insertedEntries, typed.entries) : insertedEntries,
     inputAnalysis,
     warnings: [...snapshotWarnings, ...deployWarnings, ...preferenceWarnings],
   });
@@ -2998,6 +3031,7 @@ router.post('/entries', async (req, res) => {
       project_id: projectId,
       user_id: req.user.id,
       keyword: keyword.trim(),
+      exact_keyword: keyword.trim(), // typed by the user: used exactly as written
       topic: topic ? String(topic).trim() : null,
       page_type: pageType ? String(pageType).trim() : null,
       status: 'pending',

@@ -180,11 +180,13 @@ function pageVariants(page) {
 // its main words and the page's slug/title words overlap at least
 // SAME_PAGE_THRESHOLD, or when every main word of a 2+-word keyword appears
 // in a page's slug/title that has at most one extra word.
-// → { kept, removed: [{ keyword, reason: 'already-on-site', similarTo: url }] }
-export function removeKeywordsOnSite(items, pages) {
+// Never removes a keyword: a match is flagged for the user to decide
+// (item.flag = { reason: 'already-on-site', similarTo: url }; an earlier
+// near-duplicate flag is kept). → { items, flagged: count }
+export function flagKeywordsOnSite(items, pages) {
   const indexed = (pages || []).map((p) => ({ url: p.url, variants: pageVariants(p) })).filter((p) => p.variants.length);
   const kept = [];
-  const removed = [];
+  let flagged = 0;
   for (const item of items || []) {
     const core = coreTokens(keywordTokens(item.keyword));
     const coreSet = new Set(core);
@@ -195,10 +197,12 @@ export function removeKeywordsOnSite(items, pages) {
         return coreSet.size >= 2 && [...coreSet].every((t) => vSet.has(t)) && vSet.size <= coreSet.size + 1;
       })
     );
-    if (match) removed.push({ keyword: item.keyword, reason: 'already-on-site', similarTo: match.url });
-    else kept.push(item);
+    if (match) {
+      flagged++;
+      kept.push(item.flag ? item : { ...item, flag: { reason: 'already-on-site', similarTo: match.url } });
+    } else kept.push(item);
   }
-  return { kept, removed };
+  return { items: kept, flagged };
 }
 
 // Short phrases of existing pages, for the AI research prompt's "do not

@@ -9,6 +9,7 @@ import Button from '../components/ui/Button.jsx';
 import Skeleton from '../components/ui/Skeleton.jsx';
 import Alert from '../components/ui/Alert.jsx';
 import AiModelPicker, { useAiModelChoice } from '../components/pseo-agent/AiModelPicker.jsx';
+import KeywordsInput, { aiPlansKeywords, countTypedKeywords } from '../components/pseo-agent/KeywordsInput.jsx';
 
 // Real max enforced server-side (pseoRoutes.js's POST /plans, same clamp as
 // POST /analyze-and-run) — the dropdown never offers a value the backend
@@ -40,6 +41,7 @@ export default function PseoAgentAddPages() {
   const [loadError, setLoadError] = useState('');
 
   const [keywordInput, setKeywordInput] = useState('');
+  const [aiSuggest, setAiSuggest] = useState(false);
   const [pagesToGenerate, setPagesToGenerate] = useState(5);
 
   // Pre-filled from the project's saved ai_provider/ai_model (shared with
@@ -83,6 +85,7 @@ export default function PseoAgentAddPages() {
         projectId,
         keywordInput: keywordInput.trim() || undefined,
         pagesToGenerate,
+        aiSuggest,
       });
 
       // Same order as a new setup: Content Preferences (pre-filled with this
@@ -141,26 +144,20 @@ export default function PseoAgentAddPages() {
             )}
 
             <form onSubmit={handleSubmit} className="space-y-7" noValidate>
-              <Field
-                label="Keyword / topic (optional)"
-                placeholder='e.g. "lead generation for manufacturing in Pune" or "how to grow a business"'
-                value={keywordInput}
-                onChange={(e) => setKeywordInput(e.target.value)}
-                disabled={submitting || project === null}
-                helperText="Leave blank to use automatic keyword discovery from your site, exactly like a new project's setup. Either way, you review and finalize the keywords before anything is generated."
-              />
+              <KeywordsInput value={keywordInput} onChange={setKeywordInput} aiSuggest={aiSuggest} onAiSuggestChange={setAiSuggest} disabled={submitting || project === null} max={MAX_PAGES} />
 
               <div className="border-t border-gray-100 pt-6">
                 <AiModelPicker choice={aiChoice} disabled={submitting} />
               </div>
 
               <div className="border-t border-gray-100 pt-6 max-w-[12rem]">
+                {/* Typed keywords make one page each; the count is only for AI-planned keywords. */}
                 <Field
                   as="select"
                   label="Number of pages"
-                  value={pagesToGenerate}
+                  value={aiPlansKeywords(keywordInput, aiSuggest) ? pagesToGenerate : Math.min(countTypedKeywords(keywordInput), MAX_PAGES) || 1}
                   onChange={(e) => setPagesToGenerate(Number(e.target.value))}
-                  disabled={submitting || project === null}
+                  disabled={submitting || project === null || !aiPlansKeywords(keywordInput, aiSuggest)}
                 >
                   {PAGE_COUNT_VALUES.map((n) => (
                     <option key={n} value={n}>
@@ -181,7 +178,7 @@ export default function PseoAgentAddPages() {
 
               {status === 'error' && serverError && <Alert tone="danger">{serverError}</Alert>}
 
-              <Button type="submit" size="lg" loading={submitting} disabled={submitting || project === null} fullWidth>
+              <Button type="submit" size="lg" loading={submitting} disabled={submitting || project === null || (!aiSuggest && countTypedKeywords(keywordInput) > MAX_PAGES)} fullWidth>
                 {submitting ? 'Planning…' : 'Create Pages'}
               </Button>
             </form>

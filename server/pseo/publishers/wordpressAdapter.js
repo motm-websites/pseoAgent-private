@@ -1,5 +1,5 @@
 import { decryptCredential } from '../../lib/credentialsCrypto.js';
-import { slugifyForFile, renderContentBodyHtml, toTitleCase, readableLinkColor } from '../staticPageRenderer.js';
+import { slugifyForFile, renderContentBodyHtml, pageH1, readableLinkColor } from '../staticPageRenderer.js';
 
 // Deployment adapter — WordPress ("Final Stage: Deployment Integration").
 // Lives in server/pseo/publishers/, same registry extension point as
@@ -534,7 +534,7 @@ export async function deployToWordpressTarget({ target, entry, content, siteProf
   // uses, never an AI-generated field (content.meta.title) that could drift
   // from it. Deterministic, not AI-controlled — see toTitleCase()'s own
   // comment (staticPageRenderer.js).
-  const title = toTitleCase(entry?.keyword) || content?.meta?.title || 'Untitled';
+  const title = pageH1(entry, content?.meta?.title || 'Untitled');
   // Most themes print the post title as the page's H1; some (motm.tech) have
   // that block disabled, leaving the page with no H1 at all. Only then does
   // the body carry the H1 itself — the same text as the post title.
