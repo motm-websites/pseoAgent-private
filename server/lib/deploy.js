@@ -1,9 +1,8 @@
 import { supabase } from './supabase.js';
 import { setStage } from './stages.js';
+import { inspectBuildOutput, unsupportedOutputMessage, isMissingDistError, missingDistMessage } from './buildOutput.js';
 
 const DOMAIN_SUFFIX = 'b2botix.ai';
-// Not imported from githubSync.js: it imports validate.js, which imports this file.
-const GITHUB_API = 'https://api.github.com';
 const LIVE_CHECK_RETRIES = 3;
 const LIVE_CHECK_DELAY_MS = 10000; // 3 tries over ~30s, covers DNS/Caddy propagation right after reload
 // A brand-new subdomain's TLS certificate is issued on-demand, on its first
@@ -36,11 +35,19 @@ function delay(ms) {
 // shape/error handling.
 export async function deployViaVpsService({ repoFullName, slug, subdomain, appDir, static: isStatic }, deps = {}) {
   const fetchImpl = deps.fetchImpl || fetch;
-  // Client sites (motm-websites/client-*) are plain HTML with no
-  // package.json. The deploy service only skips `npm install` when told
-  // `static: true` (it does not guess from the repo), so without this every
-  // publish to such a site failed with "npm error code ENOENT ... package.json".
-  if (isStatic === undefined) isStatic = (await repoHasPackageJson(repoFullName, appDir, fetchImpl)) === false;
+  // The deploy service builds and serves <appDir>/dist, or (`static: true`)
+  // serves <appDir> as committed; it never guesses from the repo. So read
+  // where this repo's build actually ends up (buildOutput.js): plain HTML
+  // sites, and sites whose build only runs repo scripts (client-n-tex), are
+  // static; a site that builds somewhere else (build/, out/, .next) can't be
+  // served and gets a plain message instead of a failed build. When the repo
+  // can't be read, the old path (build, expect dist/) is kept.
+  if (isStatic === undefined) {
+    const plan = await (deps.inspectBuildOutput || inspectBuildOutput)(repoFullName, appDir, { fetchImpl });
+    if (plan) console.log(`[deploy] ${repoFullName}${appDir ? `/${appDir}` : ''}: ${plan.reason}`);
+    if (plan?.kind === 'unsupported') return { ok: false, detail: unsupportedOutputMessage(plan, appDir), buildOutput: plan };
+    isStatic = plan?.kind === 'static';
+  }
 
   let result = await postDeploy({ repo: repoFullName, slug, subdomain, appDir, ...(isStatic ? { static: true } : {}) }, fetchImpl);
 
@@ -51,6 +58,8 @@ export async function deployViaVpsService({ repoFullName, slug, subdomain, appDi
     console.warn(`[deploy] ${repoFullName} has no package.json — retrying as a static site`);
     result = await postDeploy({ repo: repoFullName, slug, subdomain, appDir, static: true }, fetchImpl);
   }
+  // The service's "build did not produce a dist/ directory", in plain words.
+  if (!result.ok && isMissingDistError(result.detail)) result = { ...result, detail: missingDistMessage(appDir) };
   return result;
 }
 
@@ -82,22 +91,6 @@ async function postDeploy(body, fetchImpl) {
 
 export function isMissingPackageJsonError(detail) {
   return typeof detail === 'string' && /ENOENT/i.test(detail) && /package\.json/i.test(detail);
-}
-
-// true / false when GitHub answers, null when it can't be checked (then the
-// deploy service's own behavior, plus the retry above, decides).
-export async function repoHasPackageJson(repoFullName, appDir, fetchImpl = fetch) {
-  if (!repoFullName || !process.env.GITHUB_TOKEN) return null;
-  const dir = (appDir || '').replace(/^\/+|\/+$/g, '');
-  const filePath = dir ? `${dir}/package.json` : 'package.json';
-  try {
-    const res = await fetchImpl(`${GITHUB_API}/repos/${repoFullName}/contents/${filePath}?ref=main`, { method: 'GET', headers: { Authorization: `Bearer ${process.env.GITHUB_TOKEN}`, Accept: 'application/vnd.github+json' } });
-    if (res.ok) return true;
-    if (res.status === 404) return false;
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 // Placeholder, not built out — see CLAUDE.md §7 for how to switch
