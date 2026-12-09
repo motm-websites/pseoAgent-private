@@ -470,7 +470,7 @@ export default function PseoAgentSetup() {
                 {/* Typed keywords make one page each; the count is only for AI-planned keywords. */}
                 <Field
                   as="select"
-                  label="Number of pages to generate"
+                  label={countTypedKeywords(keywordInput) && aiSuggest ? 'AI keywords to add' : 'Number of pages to generate'}
                   value={aiPlansKeywords(keywordInput, aiSuggest) ? pagesToGenerate : Math.min(countTypedKeywords(keywordInput), 20) || 1}
                   onChange={(e) => setPagesToGenerate(Number(e.target.value))}
                   disabled={submitting || !aiPlansKeywords(keywordInput, aiSuggest)}
@@ -489,7 +489,7 @@ export default function PseoAgentSetup() {
 
               {status === 'error' && serverError && <Alert tone="danger">{serverError}</Alert>}
 
-              <Button type="submit" size="lg" loading={status === 'loading'} disabled={submitting || (!aiSuggest && countTypedKeywords(keywordInput) > 20)} fullWidth>
+              <Button type="submit" size="lg" loading={status === 'loading'} disabled={submitting || countTypedKeywords(keywordInput) > 20} fullWidth>
                 {status === 'loading' ? 'Analyzing…' : 'Analyze Website'}
               </Button>
 

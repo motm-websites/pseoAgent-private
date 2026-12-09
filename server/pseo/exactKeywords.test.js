@@ -43,12 +43,13 @@ test('.txt / .docx lines are never split on commas or semicolons: "plumber, pune
 
 // ---- 2. Create new pages / Setup: typed keywords exactly as written ----
 
-test('typed keywords: one per line, trimmed only (no other cleaning), stored as keyword AND exact_keyword', () => {
+test('typed keywords: split on new lines, commas and semicolons, trimmed only (no other cleaning), stored as keyword AND exact_keyword', () => {
   const r = typedKeywordEntries('  iPhone repair near me \n\n3-phase motor price\nplumber, pune\n- jute bags\nB2B lead generation for SaaS', []);
   assert.deepEqual(r.entries.map((e) => [e.keyword, e.exact_keyword]), [
     ['iPhone repair near me', 'iPhone repair near me'],
     ['3-phase motor price', '3-phase motor price'],
-    ['plumber, pune', 'plumber, pune'],
+    ['plumber', 'plumber'],
+    ['pune', 'pune'],
     ['- jute bags', '- jute bags'],
     ['B2B lead generation for SaaS', 'B2B lead generation for SaaS'],
   ]);
