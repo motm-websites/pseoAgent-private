@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, Layers, Upload, Sparkles, Trash2, Plus, Loader2, ChevronDown, ChevronUp } from 'lucide-react';
-import { fetchProjects, prepareBulkKeywords, getBulkPrepareJob, startBulkPages, startDripCampaign } from '../api.js';
+import { fetchProjects, prepareBulkKeywords, getBulkPrepareJob, startBulkPages, startDripCampaign, fetchContentTypes } from '../api.js';
+import ContentTypePicker, { ContentTypeChip } from '../components/pseo-agent/ContentTypePicker.jsx';
 import SegmentedControl from '../components/ui/SegmentedControl.jsx';
 import { formatHour } from '../lib/formatHour.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
@@ -109,6 +110,14 @@ export default function PseoAgentAutomatedPages() {
   const [perDay, setPerDay] = useState(10);
   const [publishHour, setPublishHour] = useState(9);
   const [startNow, setStartNow] = useState(true);
+  // Content type (server/pseo/contentTypes.js): picked in a popup before
+  // keywords are found or read; keyword research and every page follow it.
+  const [contentTypes, setContentTypes] = useState([]);
+  const [typesError, setTypesError] = useState('');
+  const [contentType, setContentType] = useState(null);
+  // The popup is open: null = closed; 'pick' = just choose; 'file' / 'research' = choose, then begin.
+  const [picker, setPicker] = useState(null);
+  const chosenType = contentTypes.find((t) => t.id === contentType) || null;
 
   const aiChoice = useAiModelChoice(project);
   const prefs = useContentPreferences(projectId);
@@ -126,6 +135,9 @@ export default function PseoAgentAutomatedPages() {
         else setProject(found);
       })
       .catch((err) => !cancelled && setLoadError(err.message));
+    fetchContentTypes()
+      .then((types) => !cancelled && setContentTypes(types))
+      .catch((err) => !cancelled && setTypesError(err.message));
     return () => {
       cancelled = true;
       clearTimeout(pollRef.current);
@@ -162,12 +174,25 @@ export default function PseoAgentAutomatedPages() {
   const countNum = Math.floor(Number(count));
   const countValid = Number.isInteger(countNum) && countNum >= 1 && countNum <= MAX_DRIP_KEYWORDS;
 
-  async function begin(withFile) {
+  // Asks for the content type first if none is chosen yet.
+  function requestBegin(withFile) {
+    if (!contentType) setPicker(withFile ? 'file' : 'research');
+    else begin(withFile, contentType);
+  }
+
+  function chooseType(id) {
+    const then = picker;
+    setContentType(id);
+    setPicker(null);
+    if (then === 'file' || then === 'research') begin(then === 'file', id);
+  }
+
+  async function begin(withFile, type) {
     setError('');
     setStep('preparing');
     setJobStep(withFile ? 'Reading your file' : 'Researching your site and the web');
     try {
-      const { jobId } = await prepareBulkKeywords({ projectId, file: withFile ? file : null, count: withFile ? undefined : countNum });
+      const { jobId } = await prepareBulkKeywords({ projectId, file: withFile ? file : null, count: withFile ? undefined : countNum, contentType: type });
       pollJob(jobId);
     } catch (err) {
       setError(err.message);
@@ -202,6 +227,9 @@ export default function PseoAgentAutomatedPages() {
     // Edited by hand: used exactly as written; its old flag no longer applies.
     setRows((rs) => rs.map((r) => (r.rowId === rowId ? { ...r, keyword, edited: true, exact: true, flag: null, topic: null } : r)));
   }
+  function setRowType(rowId, type) {
+    setRows((rs) => rs.map((r) => (r.rowId === rowId ? { ...r, content_type: type } : r)));
+  }
   function removeRow(rowId) {
     setRows((rs) => rs.filter((r) => r.rowId !== rowId));
   }
@@ -215,7 +243,7 @@ export default function PseoAgentAutomatedPages() {
     e.preventDefault();
     const keyword = newKeyword.trim();
     if (!keyword) return;
-    setRows((rs) => [...rs, toRow({ keyword, edited: true, exact: true })]);
+    setRows((rs) => [...rs, toRow({ keyword, edited: true, exact: true, ...(contentType ? { content_type: contentType } : {}) })]);
     setNewKeyword('');
   }
 
@@ -223,7 +251,7 @@ export default function PseoAgentAutomatedPages() {
     setError('');
     setStarting(true);
     // exact: typed, uploaded or edited by the user (used exactly as written); false only for untouched AI-researched keywords.
-    const keywords = usable.map((r) => ({ keyword: r.keyword.trim(), topic: r.topic || null, page_type: r.page_type || null, exact: r.exact !== false }));
+    const keywords = usable.map((r) => ({ keyword: r.keyword.trim(), topic: r.topic || null, page_type: r.page_type || null, exact: r.exact !== false, ...(r.content_type ? { content_type: r.content_type } : {}) }));
     try {
       // Saved to the project first: the batch is snapshotted from it on start.
       if (!(await prefs.save())) {
@@ -290,6 +318,12 @@ export default function PseoAgentAutomatedPages() {
               </Alert>
             )}
 
+            {picker && (
+              <ContentTypePicker types={contentTypes} loadError={typesError} value={contentType} onChoose={chooseType} onClose={() => setPicker(null)} />
+            )}
+
+            <ContentTypeChip type={chosenType} onChange={step === 'choose' ? () => setPicker('pick') : null} />
+
             {step === 'choose' && (
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="rounded-xl border border-gray-200 p-4 flex flex-col">
@@ -302,10 +336,14 @@ export default function PseoAgentAutomatedPages() {
                     ref={fileInputRef}
                     type="file"
                     accept={ACCEPT}
-                    onChange={(e) => setFile(e.target.files?.[0] || null)}
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0] || null;
+                      setFile(picked);
+                      if (picked && !contentType) setPicker('pick');
+                    }}
                     className="text-xs text-gray-600 mb-3 file:mr-2 file:rounded-md file:border-0 file:bg-gray-100 file:px-2.5 file:py-1.5 file:text-xs file:font-medium"
                   />
-                  <Button className="mt-auto" onClick={() => begin(true)} disabled={!file || project === null}>
+                  <Button className="mt-auto" onClick={() => requestBegin(true)} disabled={!file || project === null}>
                     Read keywords
                   </Button>
                 </div>
@@ -326,7 +364,7 @@ export default function PseoAgentAutomatedPages() {
                         ? `More than ${MAX_KEYWORDS} must be spread over days. Large lists take longer to research.`
                         : `1 to ${MAX_KEYWORDS} at once, or up to ${MAX_DRIP_KEYWORDS} spread over days.`}
                   </p>
-                  <Button className="mt-auto" onClick={() => begin(false)} disabled={project === null || !countValid}>
+                  <Button className="mt-auto" onClick={() => requestBegin(false)} disabled={project === null || !countValid}>
                     Find keywords
                   </Button>
                 </div>
@@ -398,6 +436,20 @@ export default function PseoAgentAutomatedPages() {
                           <FlagBadge flag={r.flag} />
                           <RelevanceBadge row={r} />
                         </>
+                      )}
+                      {r.content_type && (
+                        <select
+                          value={r.content_type}
+                          onChange={(e) => setRowType(r.rowId, e.target.value)}
+                          aria-label={`Content type for ${r.keyword}`}
+                          className="shrink-0 max-w-[11rem] text-xs rounded-md border-gray-200 py-1 pl-2 pr-7 text-gray-600 focus:border-accent focus:ring-accent"
+                        >
+                          {contentTypes.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.id === 'mixed' ? 'AI chooses' : t.label}
+                            </option>
+                          ))}
+                        </select>
                       )}
                       <button type="button" onClick={() => removeRow(r.rowId)} className="p-1 text-gray-300 hover:text-danger" aria-label={`Remove ${r.keyword}`}>
                         <Trash2 className="w-3.5 h-3.5" />

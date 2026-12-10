@@ -6,6 +6,7 @@ import OpenAI from 'openai';
 import { generateText, defaultModelFor, validateProviderModel } from '../lib/aiProvider.js';
 import { recordUsage } from '../lib/aiUsage.js';
 import { slugifyForFile } from './staticPageRenderer.js';
+import { getContentType, pageContentType, describeConcreteTypes, CONCRETE_TYPES } from './contentTypes.js';
 
 // "Automated pages" (bulk) — keyword intake for big batches (up to
 // MAX_BULK_KEYWORDS pages in one go, vs. 20 for the normal flows).
@@ -362,7 +363,21 @@ function defaultResponses(params) {
   return openaiClient.responses.create(params);
 }
 
-function researchInstructions(count, avoid) {
+// The chosen content type's keyword rules (contentTypes.js). '' for no type,
+// so the prompt stays exactly as before.
+function contentTypeRules(contentType, count) {
+  const type = getContentType(contentType);
+  if (!type) return { intents: '- Mix of intents: services, problems/questions, guides, comparisons, costs, industries or locations served (only if the site shows it serves them).', length: '2 to 8 words', jsonType: '' };
+  const pillars = Math.max(1, Math.ceil(count / 20));
+  const rules =
+    type.id === 'mixed'
+      ? `- Content types: ${type.keywordRules} Never use "mixed" as a type. The types:\n${describeConcreteTypes()}\n- At most ${pillars} pillar keyword(s) in this list.`
+      : `- Content type "${type.label}": every keyword must fit it. ${type.keywordRules}`;
+  return { intents: rules, length: type.id === 'pillar' ? '1 to 3 words' : '1 to 10 words', jsonType: type.id === 'mixed' ? `,"content_type":"${CONCRETE_TYPES.map((t) => t.id).join('|')}"` : '' };
+}
+
+function researchInstructions(count, avoid, contentType = null) {
+  const typeRules = contentTypeRules(contentType, count);
   return `You are an SEO keyword researcher. Find ${count} search keywords that real people type into Google and that this company could rank for with a genuinely useful page on its own website.
 
 Steps:
@@ -374,12 +389,12 @@ Rules:
 - Every keyword must be clearly about what THIS company offers. No keywords for products, services or places it does not offer.
 - Every keyword must need its own page: different search intent from every other keyword. Never produce word-order swaps, synonyms or "best X" / "X company" / "X services" variants of the same thing.
 - Do not use competitor brand names.
-- Mix of intents: services, problems/questions, guides, comparisons, costs, industries or locations served (only if the site shows it serves them).
-- Lowercase, 2 to 8 words, no punctuation except hyphens.
+${typeRules.intents}
+- Lowercase, ${typeRules.length}, no punctuation except hyphens.
 ${avoid.length ? `- Do NOT repeat or rephrase any of these existing keywords or pages:\n${avoid.slice(0, 600).map((k) => `  - ${k}`).join('\n')}` : ''}
 
 Answer with STRICT JSON only, no prose, no code fences:
-{"keywords":[{"keyword":"...","topic":"one-line page angle","page_type":"guide|landing|blog|comparison|article","why":"one short sentence on why this fits the company"}]}`;
+{"keywords":[{"keyword":"...","topic":"one-line page angle","page_type":"guide|landing|blog|comparison|article","why":"one short sentence on why this fits the company"${typeRules.jsonType}}]}`;
 }
 
 function readResponseText(response) {
@@ -398,12 +413,22 @@ function readResponseText(response) {
   return { text, searches, searchFailed };
 }
 
-function toCandidates(parsed) {
+// The content type a keyword is saved with: the chosen type, or for Mixed
+// the AI's pick ('mixed' = picked later, when the page is generated).
+// Nothing at all when no type was chosen (the entry is saved as before).
+export function keywordContentType(chosen, aiPick) {
+  const type = getContentType(chosen);
+  if (!type) return {};
+  if (type.id !== 'mixed') return { content_type: type.id };
+  return { content_type: pageContentType(aiPick)?.id || 'mixed' };
+}
+
+function toCandidates(parsed, contentType = null) {
   const out = [];
   for (const k of parsed?.keywords || []) {
     const keyword = cleanKeyword(k?.keyword).toLowerCase();
     if (!keyword || !looksLikeKeyword(keyword)) continue;
-    out.push({ keyword, topic: String(k?.topic || '').trim() || null, page_type: String(k?.page_type || '').trim() || null, why: String(k?.why || '').trim() || null, exact: false }); // AI-researched: not typed by the user
+    out.push({ keyword, topic: String(k?.topic || '').trim() || null, page_type: String(k?.page_type || '').trim() || null, why: String(k?.why || '').trim() || null, exact: false, ...keywordContentType(contentType, k?.content_type) }); // AI-researched: not typed by the user
   }
   return out;
 }
@@ -411,9 +436,9 @@ function toCandidates(parsed) {
 // One research round. With web search first; if the web search tool errors
 // out entirely, the same request is sent without it so the user still gets
 // keywords (based on the site text only) and a clear note saying so.
-async function researchRound({ site, count, avoid, model, responsesImpl, generateTextImpl }) {
+async function researchRound({ site, count, avoid, model, responsesImpl, generateTextImpl, contentType = null }) {
   const input = siteBlock(site);
-  const instructions = researchInstructions(count, avoid);
+  const instructions = researchInstructions(count, avoid, contentType);
   try {
     const response = await responsesImpl({
       model,
@@ -427,7 +452,7 @@ async function researchRound({ site, count, avoid, model, responsesImpl, generat
     recordUsage({ stage: 'bulk-keyword-research', model, usage: response?.usage, webSearches: searches });
     const parsed = parseJsonObject(text);
     if (!parsed) throw new Error('The AI did not return a keyword list');
-    return { candidates: toCandidates(parsed), webSearchUsed: searches > 0 && !searchFailed };
+    return { candidates: toCandidates(parsed, contentType), webSearchUsed: searches > 0 && !searchFailed };
   } catch (err) {
     console.error(`${LOG} research with web search failed — retrying without web search: ${err.message}`);
   }
@@ -440,13 +465,18 @@ async function researchRound({ site, count, avoid, model, responsesImpl, generat
   });
   const parsed = parseJsonObject(text);
   if (!parsed) throw new Error('The AI did not return a keyword list');
-  return { candidates: toCandidates(parsed), webSearchUsed: false };
+  return { candidates: toCandidates(parsed, contentType), webSearchUsed: false };
 }
 
 // site: { companyName, liveUrl, companyData, scrapedText }
 // → { keywords, removed, warnings, webSearchUsed }
-export async function researchKeywords({ site, count = RESEARCH_TARGET, existingKeywords = [], aiConfig, onProgress, responsesImpl = defaultResponses, generateTextImpl = generateText }) {
-  const target = Math.min(Math.max(1, Math.floor(Number(count)) || RESEARCH_TARGET), MAX_RESEARCH_KEYWORDS);
+// contentType: the chosen content type id (contentTypes.js), or null for
+// the research as it was before.
+export async function researchKeywords({ site, count = RESEARCH_TARGET, existingKeywords = [], aiConfig, onProgress, contentType = null, responsesImpl = defaultResponses, generateTextImpl = generateText }) {
+  const asked = Math.min(Math.max(1, Math.floor(Number(count)) || RESEARCH_TARGET), MAX_RESEARCH_KEYWORDS);
+  // Pillar pages: about 1 per 20 keywords asked.
+  const isPillar = getContentType(contentType)?.id === 'pillar';
+  const target = isPillar ? Math.ceil(asked / 20) : asked;
   const model = resolveOpenAiModel(aiConfig);
   let webSearchUsed = false;
   const all = [];
@@ -461,7 +491,7 @@ export async function researchKeywords({ site, count = RESEARCH_TARGET, existing
     onProgress?.(round === 0 ? 'Researching your site and the web' : `Finding ${missing} more keywords`);
     const ask = Math.min(RESEARCH_ROUND_SIZE, Math.ceil(missing * 1.2) + 5);
     const avoid = [...existingKeywords, ...keptSoFar.map((k) => k.keyword)];
-    const { candidates, webSearchUsed: used } = await researchRound({ site, count: ask, avoid, model, responsesImpl, generateTextImpl });
+    const { candidates, webSearchUsed: used } = await researchRound({ site, count: ask, avoid, model, responsesImpl, generateTextImpl, contentType });
     webSearchUsed = webSearchUsed || used;
     console.log(`${LOG} research round ${round + 1}: asked ${ask}, got ${candidates.length}, webSearch=${used}`);
     if (!candidates.length) break;
@@ -470,6 +500,10 @@ export async function researchKeywords({ site, count = RESEARCH_TARGET, existing
   const { kept, removed, warnings } = dedupeKeywords(all, existingKeywords);
   removedAll.push(...removed);
   const keywords = kept.slice(0, target);
+  if (isPillar && asked > target) warnings.unshift(`Pillar pages each cover a whole area of your business, so about 1 per 20 keywords asked: ${target} instead of ${asked}.`);
+  if (getContentType(contentType)?.id === 'location' && !keywords.length) {
+    warnings.unshift('No places your business serves were found on your website, so no location keywords are suggested. Add the cities or regions you serve to your site, or upload your own list.');
+  }
   if (!webSearchUsed) {
     warnings.unshift('Web search was not available, so these keywords are based on your website text only. Please review them carefully.');
   }
@@ -534,7 +568,9 @@ export function validateBulkStartKeywords(keywords, { max = MAX_BULK_KEYWORDS } 
     const topic = typeof k === 'object' && k?.topic ? String(k.topic).trim().slice(0, 300) : null;
     const pageType = typeof k === 'object' && k?.page_type ? String(k.page_type).trim().toLowerCase() : null;
     // exact: the user typed/uploaded/edited it (stored as exact_keyword); false for AI-researched keywords.
-    items.push({ keyword, topic: topic || null, page_type: PAGE_TYPES.has(pageType) ? pageType : null, exact: typeof k === 'string' || k?.exact !== false });
+    // content_type: a known type id (contentTypes.js); otherwise left out, so the page is made as before.
+    const contentType = typeof k === 'object' ? getContentType(k?.content_type)?.id : null;
+    items.push({ keyword, topic: topic || null, page_type: PAGE_TYPES.has(pageType) ? pageType : null, exact: typeof k === 'string' || k?.exact !== false, ...(contentType ? { content_type: contentType } : {}) });
   }
   if (!items.length) return { ok: false, error: 'Add at least one keyword.' };
   return { ok: true, items };

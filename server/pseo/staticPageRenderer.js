@@ -472,6 +472,14 @@ function applyBodyFontSize(html) {
 // post title. Omitted (every other caller/site) → output unchanged.
 // `linkColor`: readableLinkColor() of the site (wordpressAdapter.js); a
 // readable blue by default.
+// WordPress body only: FAQPage schema for AEO and glossary pages
+// (contentTypes.js). Other pages' WordPress body is unchanged; the full
+// static page always has it (renderStaticHtmlPage()).
+const FAQ_SCHEMA_TYPES = new Set(['aeo', 'glossary']);
+export function wordpressFaqSchema(content) {
+  return FAQ_SCHEMA_TYPES.has(content?.contentType) ? renderFaqJsonLd(content.faq) : '';
+}
+
 export function renderContentBodyHtml(content = {}, { h1Title = null, linkColor = readableLinkColor() } = {}) {
   // [Sn] -> source links; charts as HTML/CSS bars (WordPress may strip <svg>).
   // No-op without content.stats.
@@ -492,7 +500,7 @@ export function renderContentBodyHtml(content = {}, { h1Title = null, linkColor 
     })
     .join('\n');
   const prose = styleProseLinks(
-    [sectionsHtml, renderFaqHtml(content.faq), buildConclusionHtml(content.conclusion), renderReferencesHtml(content.references), renderDataSourcesHtml(content.stats), renderRelatedPagesHtml(content.relatedPages)]
+    [sectionsHtml, renderFaqHtml(content.faq), wordpressFaqSchema(content), buildConclusionHtml(content.conclusion), renderReferencesHtml(content.references), renderDataSourcesHtml(content.stats), renderRelatedPagesHtml(content.relatedPages)]
       .filter(Boolean)
       .join('\n'),
     linkColor
@@ -542,7 +550,7 @@ function renderWordpressPresentation(content, presentation, h1Html = '', linkCol
   let endCta = buildCtaHtml(content.cta);
   if (interactive) endCta = buildCtaCardHtml(content.cta, { interactive, className: 'pseo-cta-interactive' });
   const prose = styleProseLinks(
-    [sectionsHtml, renderFaqHtml(content.faq), buildConclusionHtml(content.conclusion), renderReferencesHtml(content.references), renderDataSourcesHtml(content.stats), renderRelatedPagesHtml(content.relatedPages)]
+    [sectionsHtml, renderFaqHtml(content.faq), wordpressFaqSchema(content), buildConclusionHtml(content.conclusion), renderReferencesHtml(content.references), renderDataSourcesHtml(content.stats), renderRelatedPagesHtml(content.relatedPages)]
       .filter(Boolean)
       .join('\n'),
     linkColor

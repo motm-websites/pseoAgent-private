@@ -469,3 +469,7 @@ alter table lpb_pseo_drip_campaigns add column if not exists generation_options 
 -- title, Rank Math focus keyword and the start of its meta title use it
 -- unchanged (server/pseo/exactKeyword.js). null = an AI-discovered keyword.
 alter table lpb_pseo_entries add column if not exists exact_keyword text;
+
+-- Content type for "Automated pages" (server/pseo/contentTypes.js,
+-- supabase/content-type-migration.sql). null = made as before.
+alter table lpb_pseo_entries add column if not exists content_type text;
