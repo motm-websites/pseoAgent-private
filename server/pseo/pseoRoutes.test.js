@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deriveExternalProjectName, validatePublishMethod, resolveProjectAiConfig } from './pseoRoutes.js';
+import { deriveExternalProjectName, validatePublishMethod, resolveProjectAiConfig, planSetupKeywords } from './pseoRoutes.js';
 
 // POST /api/pseo/external-projects itself isn't unit-tested here — it needs
 // a real (or mocked) Supabase-backed Express request, and this codebase has
@@ -83,4 +83,52 @@ test('resolveProjectAiConfig: an invalid model for a valid provider is rejected 
   const result = resolveProjectAiConfig({ aiProvider: 'openai', aiModel: 'gpt-4o' });
   assert.equal(result.ok, false);
   assert.match(result.error, /Unknown model "gpt-4o" for provider "openai"/);
+});
+
+// planSetupKeywords(): step 4 of POST /analyze-and-run. inputAnalysis used to
+// be declared inside the typed-keyword branch but read by the route's
+// response, so every "Analyze website" threw "inputAnalysis is not defined".
+function fakePlanningDeps() {
+  const calls = { analyze: [], plan: [], site: 0 };
+  return {
+    calls,
+    deps: {
+      analyzeUserInputImpl: async (rawInput) => (calls.analyze.push(rawInput), { intent: 'commercial' }),
+      generatePlanImpl: async (...args) => (calls.plan.push(args), [{ keyword: 'industrial steel pipe supplier', topic: 't', page_type: 'landing' }]),
+      readSiteProfileImpl: async () => (calls.site++, { externalContentText: 'site text' }),
+      analyzeContentGapsImpl: async () => ({ gaps: [] }),
+    },
+  };
+}
+const setupProject = { id: 'acme', company_name: 'Acme', ai_provider: 'openai', ai_model: 'gpt-5.6-terra' };
+
+test('planSetupKeywords: typed keywords only — saved as typed, no AI calls, inputAnalysis null', async () => {
+  const { deps, calls } = fakePlanningDeps();
+  const { planned, inputAnalysis } = await planSetupKeywords({ project: setupProject, keywordInput: 'ms pipe price, gi pipe sizes', aiSuggest: false, pageCount: 5, deps });
+  assert.equal(planned.path, 'typed');
+  assert.deepEqual(planned.entries.map((e) => e.keyword), ['ms pipe price', 'gi pipe sizes']);
+  assert.equal(inputAnalysis, null);
+  assert.equal(calls.analyze.length + calls.plan.length, 0);
+});
+
+test('planSetupKeywords: typed keywords + AI suggestions — returns the input analysis the planner was seeded with', async () => {
+  const { deps, calls } = fakePlanningDeps();
+  const { planned, inputAnalysis } = await planSetupKeywords({ project: setupProject, keywordInput: 'ms pipe price', aiSuggest: true, pageCount: 3, deps });
+  assert.equal(planned.path, 'typed+ai');
+  assert.deepEqual(inputAnalysis, { intent: 'commercial' });
+  assert.deepEqual(calls.analyze, ['ms pipe price']);
+  assert.deepEqual(calls.plan[0][5], { rawInput: 'ms pipe price', analyzed: { intent: 'commercial' } });
+  assert.deepEqual(calls.plan[0][6], { provider: 'openai', model: 'gpt-5.6-terra' });
+  assert.deepEqual(planned.entries.map((e) => e.keyword), ['ms pipe price', 'industrial steel pipe supplier']);
+});
+
+test('planSetupKeywords: empty box — AI planning from the site, inputAnalysis null', async () => {
+  const { deps, calls } = fakePlanningDeps();
+  const { planned, inputAnalysis } = await planSetupKeywords({ project: setupProject, keywordInput: '', aiSuggest: false, pageCount: 5, deps });
+  assert.equal(planned.path, 'ai-discovery');
+  assert.equal(planned.entries.length, 1);
+  assert.equal(inputAnalysis, null);
+  assert.equal(calls.site, 1);
+  assert.equal(calls.plan[0][0].scraped_text, 'site text');
+  assert.equal(calls.plan[0][4], 5);
 });

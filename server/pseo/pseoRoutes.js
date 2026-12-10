@@ -2559,6 +2559,51 @@ router.get('/preview/:entryId', async (req, res) => {
   res.json({ html });
 });
 
+// Step 4 of POST /analyze-and-run (planning only), exported for tests.
+// Returns the planned keywords and the typed-keyword analysis: null unless
+// typed keywords seeded AI suggestions. Both are sent back by the route.
+export async function planSetupKeywords({ project, keywordInput, aiSuggest, pageCount, deps = {} }) {
+  const { analyzeUserInputImpl = analyzeUserInput, generatePlanImpl = generatePlan, readSiteProfileImpl = readSiteProfile, analyzeContentGapsImpl = analyzeContentGaps } = deps;
+  const aiConfig = buildAiConfig(project);
+  let inputAnalysis = null;
+  const aiPlan = async (typedKeywords, count) => {
+    const rawInput = typedKeywords ? typedKeywords.join(', ') : null;
+    if (rawInput) {
+      console.log(`[pseo:analyze-and-run] analyzing typed keywords as a seed for AI suggestions — projectId=${project.id} input="${rawInput}"`);
+      inputAnalysis = await analyzeUserInputImpl(rawInput, aiConfig);
+      return generatePlanImpl(
+        { company_name: project.company_name, live_url: project.live_url, company_data: null, scraped_text: null },
+        1,
+        typedKeywords, // existing: the AI suggests different pages
+        null,
+        count,
+        { rawInput, analyzed: inputAnalysis },
+        aiConfig
+      );
+    }
+    console.log(`[pseo:analyze-and-run] planning from automatic site+gap-analysis discovery — projectId=${project.id}`);
+    let siteProfile = null;
+    let gapAnalysis = null;
+    try {
+      siteProfile = await readSiteProfileImpl(project);
+      gapAnalysis = await analyzeContentGapsImpl({ project, siteProfile, existingEntries: [] });
+    } catch (err) {
+      console.error(`[pseo:analyze-and-run] site read / gap analysis failed unexpectedly — continuing without it:`, err);
+    }
+    return generatePlanImpl(
+      { company_name: project.company_name, live_url: project.live_url, company_data: null, scraped_text: siteProfile?.externalContentText || null },
+      1,
+      [],
+      gapAnalysis,
+      count,
+      null,
+      aiConfig
+    );
+  };
+  const planned = await planBatchKeywords({ text: keywordInput, aiSuggest: Boolean(aiSuggest), existing: [], aiPlan, aiCount: pageCount });
+  return { planned, inputAnalysis };
+}
+
 // POST /api/pseo/analyze-and-run — body { websiteUrl, companyName?, method,
 // config, token, pagesToGenerate?, deploymentMethod?, deploymentConfig?,
 // deploymentToken?, pageUrlTemplate?, keywordInput? }. THE single "Analyze"
@@ -2868,45 +2913,11 @@ router.post('/analyze-and-run', async (req, res) => {
   // publishing started here. Typed keywords are always saved exactly as
   // written; with "Also let AI suggest more keywords" ticked the AI adds
   // keywords on top; an empty box is AI discovery (typedKeywords.js). ---
-  const aiConfig = buildAiConfig(project);
-  const aiPlan = async (typedKeywords, count) => {
-    const rawInput = typedKeywords ? typedKeywords.join(', ') : null;
-    if (rawInput) {
-      console.log(`[pseo:analyze-and-run] analyzing typed keywords as a seed for AI suggestions — projectId=${project.id} input="${rawInput}"`);
-      const inputAnalysis = await analyzeUserInput(rawInput, aiConfig);
-      return generatePlan(
-        { company_name: project.company_name, live_url: project.live_url, company_data: null, scraped_text: null },
-        1,
-        typedKeywords, // existing: the AI suggests different pages
-        null,
-        count,
-        { rawInput, analyzed: inputAnalysis },
-        aiConfig
-      );
-    }
-    console.log(`[pseo:analyze-and-run] planning from automatic site+gap-analysis discovery — projectId=${project.id}`);
-    let siteProfile = null;
-    let gapAnalysis = null;
-    try {
-      siteProfile = await readSiteProfile(project);
-      gapAnalysis = await analyzeContentGaps({ project, siteProfile, existingEntries: [] });
-    } catch (err) {
-      console.error(`[pseo:analyze-and-run] site read / gap analysis failed unexpectedly — continuing without it:`, err);
-    }
-    return generatePlan(
-      { company_name: project.company_name, live_url: project.live_url, company_data: null, scraped_text: siteProfile?.externalContentText || null },
-      1,
-      [],
-      gapAnalysis,
-      count,
-      null,
-      aiConfig
-    );
-  };
   let planEntries;
   let planned;
+  let inputAnalysis = null;
   try {
-    planned = await planBatchKeywords({ text: keywordInput, aiSuggest: Boolean(aiSuggest), existing: [], aiPlan, aiCount: pageCount });
+    ({ planned, inputAnalysis } = await planSetupKeywords({ project, keywordInput, aiSuggest, pageCount }));
     planEntries = planned.entries || [];
     console.log(
       `[pseo:analyze-and-run] keywords — projectId=${project.id} path=${planned.path || 'error'} typed=${planned.typedCount} aiSuggest=${Boolean(aiSuggest)} ` +
