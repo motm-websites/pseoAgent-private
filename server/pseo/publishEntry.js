@@ -35,6 +35,7 @@ import { choosePublishTarget, hasCredentials, isSourceTarget } from './targetCho
 import { NOT_SERVING_MESSAGE, runUrlCheck, isUnservedStaticFile } from './urlProbe.js';
 import { autoFixContent } from './contentAutoFix.js';
 import { enrichEntryWithNotes } from './bulkEntryNotes.js';
+import { getContentType, pageContentType } from './contentTypes.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
 // server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
@@ -111,7 +112,20 @@ export function buildAiConfig(project) {
 // `reuseStats` (optional): verified stats from an earlier attempt of this same
 // page (publishEntry()'s quality retry), used instead of searching again.
 // `undefined` = research normally; `null` = no stats; an array = use it.
-export async function getContentForEntry({ project, entry, regenerate, logTag, revisionNotes, shouldStop = () => isStopRequested(project.id), creditKey = null, chargeCredits = true, reuseStats }) {
+export async function getContentForEntry({ project, entry: givenEntry, regenerate, logTag, revisionNotes, shouldStop = () => isStopRequested(project.id), creditKey = null, chargeCredits = true, reuseStats }) {
+  // A Mixed page from an "Automated pages" file: the AI picks its content
+  // type in the planning-notes call (bulkEntryNotes.js) BEFORE the page is
+  // sized, charged and planned. Every other page: unchanged.
+  const entry =
+    getContentType(givenEntry?.content_type)?.id === 'mixed' && (regenerate || !givenEntry.generated_content)
+      ? await enrichEntryWithNotes({ project, entry: givenEntry, companyData: await loadCompanyData(project.id), logTag })
+      : givenEntry;
+  // The page's content type (contentTypes.js); null = made as before.
+  const contentType = pageContentType(entry?.content_type);
+  // GEO pages get verified stats even when the project's stats option is
+  // off (still needs the server switch and OpenAI), charged like any stats.
+  const typedProject = contentType?.id === 'geo' ? withStatsOn(project) : project;
+  if (contentType) console.log(`${logTag} content type — entryId=${entry.id} type=${contentType.id}`);
   const aiConfig = buildAiConfig(project);
   const siteProfile = await readSiteProfile(project);
   // The site's own published PSEO pages: extra internal-link targets for the
@@ -215,7 +229,7 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     // Stats research (pageStats.js, off unless PSEO_STATS_ENABLED=true) runs
     // BEFORE planning so the outline can assign each verified stat to a
     // section. It never throws, so it can't fail the page.
-    const stats = await statsStep({ reuseStats, collect: () => collectPageStats({ project, entry, aiConfig, competitorInsights: rawCompetitorInsights, logTag }) });
+    const stats = await statsStep({ reuseStats, collect: () => collectPageStats({ project: typedProject, entry, aiConfig, competitorInsights: rawCompetitorInsights, logTag }) });
     // Keywords from "Automated pages" (a file or keyword research) have no
     // planner topic / page type / SEO-GEO-AEO notes, which "Create new
     // pages" keywords get from the planner. Add them before planning so
@@ -227,6 +241,8 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     // OpenAI's prompt cache is routed to the same place for all of them.
     const writerAiConfig = { ...aiConfig, cacheKey: `pseo-entry-${entry.id}` };
     const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig: writerAiConfig, shouldStop, resourceMap: project.resource_map, wordCountTarget, stats });
+    // Read by the renderers (FAQPage schema in the WordPress body for AEO and glossary).
+    if (contentType) content.contentType = contentType.id;
     content.relatedPages = selectRelatedPages({ keyword: entry.keyword, title: blueprint?.metaTitle, publishedPages: siteProfile.publishedPages });
     if (Array.isArray(stats)) {
       content.stats = stats;
@@ -280,7 +296,7 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
   };
   if (!chargeCredits) return generateFresh();
   return chargePageGeneration({
-    project,
+    project: typedProject,
     entry,
     creditKey,
     operation: regenerate && entry.generated_content ? 'regenerate' : 'page',
@@ -293,8 +309,14 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
 // Word count: the page's own value (set at planning/review time) wins;
 // otherwise the project's saved content preference; otherwise the default.
 // Both go through the same wordCountTarget.js resolution.
+// Then the page's content type range (contentTypes.js), if it has one.
 export function effectiveWordCountTarget(entry, project) {
-  return entry?.word_count_target ?? readContentPreferences(project)?.wordCountTarget ?? null;
+  return entry?.word_count_target ?? readContentPreferences(project)?.wordCountTarget ?? pageContentType(entry?.content_type)?.wordRange ?? null;
+}
+
+// The project as GEO pages see it: "Data-backed statistics" on.
+export function withStatsOn(project) {
+  return { ...project, content_preferences: { ...(readContentPreferences(project) || {}), stats: true } };
 }
 
 // Saved-content path: an explicitly requested interactive CTA that this

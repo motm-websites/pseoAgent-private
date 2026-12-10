@@ -435,15 +435,25 @@ export async function removePseoEntry(entryId) {
 // starts a background job (file parse, or AI keyword research when no file)
 // and returns { jobId }; poll getBulkPrepareJob() until status is 'done' or
 // 'failed'. startBulkPages() saves the reviewed list and starts generation.
-export async function prepareBulkKeywords({ projectId, file, count }) {
+// contentType: the chosen content type id (GET /bulk/content-types), or none.
+export async function prepareBulkKeywords({ projectId, file, count, contentType }) {
   const form = new FormData();
   form.append('projectId', projectId);
   if (file) form.append('file', file);
   if (count) form.append('count', String(count));
+  if (contentType) form.append('contentType', contentType);
   const res = await fetch(`${API_BASE}/api/pseo/bulk/prepare`, { method: 'POST', headers: await authHeaders(), body: form });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Could not read keywords');
   return data;
+}
+
+// The "Automated pages" content types: [{ id, label, shortDescription }], Mixed last.
+export async function fetchContentTypes() {
+  const res = await fetch(`${API_BASE}/api/pseo/bulk/content-types`, { headers: await authHeaders() });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Could not load content types');
+  return data.types || [];
 }
 
 export async function getBulkPrepareJob(jobId) {

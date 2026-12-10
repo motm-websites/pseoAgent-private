@@ -9,6 +9,7 @@ import { checkBatchCredits } from '../billing/creditCharge.js';
 import { snapshotGenerationOptions, saveGenerationOptions } from './generationOptions.js';
 import { isAdminUser } from '../lib/admin.js';
 import { listSitePages, flagKeywordsOnSite, sitePagePhrases } from './siteInventory.js';
+import { getContentType, contentTypeOptions } from './contentTypes.js';
 import {
   MAX_DRIP_KEYWORDS,
   DRIP_ENABLED,
@@ -29,6 +30,7 @@ import {
   researchKeywords,
   checkRelevance,
   validateBulkStartKeywords,
+  keywordContentType,
   MAX_BULK_KEYWORDS,
   MAX_RESEARCH_KEYWORDS,
   RESEARCH_TARGET,
@@ -39,7 +41,8 @@ import {
 // every /api route). A separate router on purpose: the existing flows in
 // pseoRoutes.js are not touched.
 //
-//   POST /prepare            multipart { projectId, file? , count? }
+//   GET  /content-types      → { types: [{ id, label, shortDescription }] } (contentTypes.js)
+//   POST /prepare            multipart { projectId, file? , count?, contentType? }
 //        → { jobId }. With a file: parse it. Without: AI keyword research.
 //        Then dedupe + relevance check. Runs in the background because
 //        research with web search can take a few minutes.
@@ -104,6 +107,10 @@ async function loadProjectKeywords(projectId) {
   return (data || []).map((e) => e.keyword).filter(Boolean);
 }
 
+router.get('/content-types', (req, res) => {
+  res.json({ types: contentTypeOptions() });
+});
+
 router.post('/prepare', upload.single('file'), async (req, res) => {
   sweepJobs();
   const project = await loadOwnedProject(req.body?.projectId, req.user.id);
@@ -125,6 +132,8 @@ router.post('/prepare', upload.single('file'), async (req, res) => {
     console.log(`${LOG} file parsed — projectId=${project.id} file="${req.file.originalname}" candidates=${parsed.candidates.length}`);
   }
 
+  // The chosen content type (contentTypes.js); null = research and pages as before.
+  const contentType = getContentType(req.body?.contentType)?.id || null;
   const count = Math.min(MAX_RESEARCH_KEYWORDS, Math.max(1, Math.floor(Number(req.body?.count)) || RESEARCH_TARGET));
   const job = { id: crypto.randomUUID(), userId: req.user.id, projectId: project.id, status: 'running', step: 'Starting', createdAt: Date.now(), result: null, error: null };
   jobs.set(job.id, job);
@@ -151,7 +160,9 @@ router.post('/prepare', upload.single('file'), async (req, res) => {
       source = 'file';
       job.step = 'Removing duplicates';
       const d = dedupeKeywords(parsed.candidates, existing);
-      keywords = d.kept;
+      // A file: the chosen type applies to every keyword ('mixed' = the AI
+      // picks each page's type when it is generated, bulkEntryNotes.js).
+      keywords = d.kept.map((k) => ({ ...k, ...keywordContentType(contentType) }));
       removed = d.removed;
       warnings = [...parsed.warnings, ...d.warnings];
       // A file may hold up to MAX_DRIP_KEYWORDS: "Spread over days" takes
@@ -164,7 +175,7 @@ router.post('/prepare', upload.single('file'), async (req, res) => {
       }
     } else {
       source = 'research';
-      const r = await researchKeywords({ site, count, existingKeywords: [...existing, ...sitePagePhrases(sitePages.pages)], aiConfig, onProgress: (s) => (job.step = s) });
+      const r = await researchKeywords({ site, count, existingKeywords: [...existing, ...sitePagePhrases(sitePages.pages)], aiConfig, contentType, onProgress: (s) => (job.step = s) });
       keywords = r.keywords;
       removed = r.removed;
       warnings = r.warnings;
@@ -177,10 +188,10 @@ router.post('/prepare', upload.single('file'), async (req, res) => {
     else if (onSite.flagged) warnings.unshift(`${onSite.flagged} keyword(s) look like pages your website already has (checked ${sitePages.pages.length} existing pages). They are marked below; remove them or keep them.`);
     job.step = 'Checking each keyword fits your site';
     const rel = await checkRelevance({ site, items: keywords, aiConfig });
-    job.result = { source, keywords: rel.items, removed, warnings: [...warnings, ...rel.warnings], webSearchUsed, maxKeywords: MAX_BULK_KEYWORDS, maxDripKeywords: MAX_DRIP_KEYWORDS, tooMany, sitePagesChecked: sitePages.pages.length, sitePagesSource: sitePages.source };
+    job.result = { source, contentType, keywords: rel.items, removed, warnings: [...warnings, ...rel.warnings], webSearchUsed, maxKeywords: MAX_BULK_KEYWORDS, maxDripKeywords: MAX_DRIP_KEYWORDS, tooMany, sitePagesChecked: sitePages.pages.length, sitePagesSource: sitePages.source };
     job.status = 'done';
     job.step = 'Done';
-    console.log(`${LOG} prepare done — projectId=${project.id} source=${source} keywords=${rel.items.length} removed=${removed.length}`);
+    console.log(`${LOG} prepare done — projectId=${project.id} source=${source} contentType=${contentType || 'none'} keywords=${rel.items.length} removed=${removed.length}`);
   })()
     .catch((err) => {
       console.error(`${LOG} prepare failed — projectId=${project.id}:`, err);
@@ -264,6 +275,8 @@ async function createBulkPlan({ project, userId, keywords, maxKeywords, drip = f
     exact_keyword: k.exact === false ? null : k.keyword,
     topic: k.topic || null,
     page_type: k.page_type || null,
+    // Only when a type was chosen, so a batch without one is saved exactly as before.
+    ...(k.content_type ? { content_type: k.content_type } : {}),
     status: drip ? 'pending' : 'approved',
     generation_status: drip ? DRIP_WAITING_STATUS : 'queued',
     created_at: new Date(base + i).toISOString(),

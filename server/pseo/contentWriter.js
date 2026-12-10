@@ -3,6 +3,7 @@ import { linkablePages } from './relatedPages.js';
 import { generateText } from '../lib/aiProvider.js';
 import { htmlHasNonLatinScript, toInternationalNumbers } from '../lib/englishText.js';
 import { computeCeiling } from './wordCountTarget.js';
+import { pageRulesBlock } from './contentTypes.js';
 import { extractClaims } from './seoValidation.js';
 
 const LOG = '[pseo:content-writer]';
@@ -577,7 +578,7 @@ Page context:
 - Meta title: ${blueprint?.metaTitle || 'Not specified'}
 - Primary keyword: ${blueprint?.primaryKeyword || 'Not specified'}
 - Secondary keywords: ${(blueprint?.secondaryKeywords || []).join(', ') || 'None'}
-
+${pageRulesBlock(blueprint?.contentType)}
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
 ${formatStatsBlock(stats)}

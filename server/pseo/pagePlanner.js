@@ -1,6 +1,7 @@
 import { generateText } from '../lib/aiProvider.js';
 import { linkablePages } from './relatedPages.js';
 import { exactKeywordOf, exactKeywordPromptBlock, applyExactKeyword } from './exactKeyword.js';
+import { pageContentType, pageRulesBlock } from './contentTypes.js';
 
 const LOG = '[pseo:page-planner]';
 
@@ -132,7 +133,7 @@ Topic/angle: ${entry?.topic || 'Not provided'}
 Page type: ${entry?.page_type || 'Not provided'}
 Planner's SEO notes: ${entry?.seo_notes || 'None'}
 Planner's GEO notes: ${entry?.geo_notes || 'None'}
-Planner's AEO notes: ${entry?.aeo_notes || 'None'}
+Planner's AEO notes: ${entry?.aeo_notes || 'None'}${pageRulesBlock(entry?.content_type)}
 
 Company data:
 ${companyData || 'None provided'}${formatStatsForPlanner(stats)}
@@ -291,6 +292,9 @@ export async function planPage({ entry, companyData, siteProfile, competitorInsi
       `resourceCta=${blueprint.resourceCta ? `"${blueprint.resourceCta.title}"` : 'null'}`
   );
   // A keyword the user typed is never changed by the AI (exactKeyword.js).
+  // The writer follows the same content type rules (contentWriter.js).
+  const type = pageContentType(entry?.content_type);
+  if (type) blueprint.contentType = type.id;
   const exact = applyExactKeyword(blueprint, entry);
   if (exact !== blueprint) console.log(`${LOG} exact keyword kept — primaryKeyword="${exact.primaryKeyword}" metaTitle="${exact.metaTitle}"${exact.metaTitle !== blueprint.metaTitle ? ` (AI wrote "${blueprint.metaTitle}")` : ''}`);
   return exact;
