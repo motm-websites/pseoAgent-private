@@ -13,6 +13,7 @@ import { validateWordCountTarget } from './wordCountTarget.js';
 //               mode: 'default' | 'standard' | 'interactive' },
 //     wordCountTarget: { min, max } | null      // wordCountTarget.js rules
 //     stats:  true                              // "Data-backed statistics & charts"; false/absent = off
+//     graphs: true                              // "Graphs & charts" (also runs the stats research); false/absent = off
 //   }
 // 'below-toc' = a sticky CTA card under the sidebar TOC PLUS the end-of-article
 // CTA; it needs toc 'left' or 'right' (rejected on save otherwise).
@@ -28,7 +29,7 @@ export const CTA_PLACEMENTS = ['default', 'end', 'floating', 'below-toc'];
 const LEGACY_TOC = { none: 'default' };
 const LEGACY_CTA_PLACEMENT = { sidebar: 'end' };
 export const CTA_MODES = ['default', 'standard', 'interactive'];
-const TOP_LEVEL_KEYS = ['images', 'toc', 'cta', 'wordCountTarget', 'stats'];
+const TOP_LEVEL_KEYS = ['images', 'toc', 'cta', 'wordCountTarget', 'stats', 'graphs'];
 
 function onlyKeys(obj, allowed, label) {
   const extra = Object.keys(obj).filter((k) => !allowed.includes(k));
@@ -114,6 +115,10 @@ export function validateContentPreferences(input, { allowLegacy = false } = {}) 
     if (typeof input.stats !== 'boolean') return { valid: false, error: 'stats must be true or false' };
     if (input.stats) out.stats = true; // false = the default (off), so it is not stored
   }
+  if (input.graphs !== undefined && input.graphs !== null) {
+    if (typeof input.graphs !== 'boolean') return { valid: false, error: 'graphs must be true or false' };
+    if (input.graphs) out.graphs = true;
+  }
   return { valid: true, value: Object.keys(out).length ? out : null };
 }
 
@@ -138,6 +143,24 @@ export function statsCapability(project) {
 // True only when the project asked for stats AND they can run for it.
 export function statsRequested(project) {
   return readContentPreferences(project)?.stats === true && statsCapability(project).available;
+}
+
+// ---- Graphs & charts (server/pseo/statCharts.js) ----
+// Graphs need real numbers, so they run on the same verified stats research
+// and have the same gate (master switch + OpenAI).
+export function graphsCapability(project) {
+  return statsCapability(project);
+}
+
+// True only when the project asked for graphs AND they can run for it.
+export function graphsRequested(project) {
+  return readContentPreferences(project)?.graphs === true && graphsCapability(project).available;
+}
+
+// The stats research runs for either option: stats on their own, or graphs
+// (which are drawn only from verified numbers).
+export function statsResearchRequested(project) {
+  return statsRequested(project) || graphsRequested(project);
 }
 
 // Stored value → normalized object (or null). A stored value that no longer
@@ -177,7 +200,7 @@ export function presentationCapabilities(method) {
 // What the preferences page may offer for this project: the publishing
 // method's presentation options plus whether data-backed stats can run.
 export function projectCapabilities(method, project) {
-  return { ...presentationCapabilities(method), stats: statsCapability(project) };
+  return { ...presentationCapabilities(method), stats: statsCapability(project), graphs: graphsCapability(project) };
 }
 
 // Returns null when every explicit choice is supported by `method`, else a
@@ -188,6 +211,10 @@ export function checkPreferencesSupported(prefs, method, project = null) {
   if (prefs.stats && project) {
     const stats = statsCapability(project);
     if (!stats.available) return `Data-backed statistics & charts: ${stats.reason}`;
+  }
+  if (prefs.graphs && project) {
+    const graphs = graphsCapability(project);
+    if (!graphs.available) return `Graphs & charts: ${graphs.reason}`;
   }
   const caps = presentationCapabilities(method);
   if (prefs.toc && !caps.toc[prefs.toc.placement]) return `TOC placement "${prefs.toc.placement}" is not supported for ${method}.`;

@@ -34,6 +34,10 @@ export function preferEnglishUrl(url) {
 const LOG = '[pseo:stats]';
 const MAX_STATS = 6;
 const MAX_PER_SOURCE = 2;
+// Graphs & charts: data series for charts, found by the same search.
+const MAX_SERIES = 2;
+const MIN_POINTS = 3;
+const MAX_POINTS = 8;
 
 // A stat about one company, plant, project or permit (e.g. a pollution-board
 // consent for a single factory) is not industry data. Simple wording check on
@@ -75,7 +79,22 @@ export function buildBlockedDomains({ keyword, project, serpResults } = {}) {
   return blocked;
 }
 
-function buildInstructions(blocked) {
+// Added to the instructions only when the project has "Graphs & charts" on.
+const SERIES_RULES = `
+
+Chart data (also required): besides the single statistics, find up to ${MAX_SERIES} data series that can be drawn as a simple chart. A series is the SAME measure, in the SAME unit, given for ${MIN_POINTS} to ${MAX_POINTS} points, all printed on ONE page your search returned (one table or one passage). Two kinds:
+- "trend": the measure over time, e.g. a value for each year 2019 to 2024 (points in time order, oldest first)
+- "compare": the measure across categories, e.g. the share for each region, sector or company size
+Every point's number and its label (the year or category) must be printed on that page. Copy the numbers exactly as written (without the unit). Same source rules as the statistics. Never mix units, never compute, estimate or fill in a missing point. If no such series exists, return an empty "series" list.`;
+
+const SERIES_JSON = `,"series":[{"kind":"trend or compare","title":"...","unit":"...","points":[{"label":"...","value":"..."}],"sourceUrl":"...","sourceTitle":"...","publishedDate":"YYYY-MM-DD or null"}]`;
+
+const SERIES_FIELDS = `
+- series "title": what the chart shows, in plain English (at most 10 words)
+- series "unit": the unit every point shares, e.g. "%", "million tonnes", "USD billion" ("" for plain counts)
+- point "label": the year, period or category exactly as on the page; point "value": its number exactly as written, without the unit`;
+
+function buildInstructions(blocked, { wantSeries = false } = {}) {
   const blockRule = blocked.length
     ? `\n\nHARD RULE: never use, open or cite any page on these domains or their subdomains: ${blocked.join(', ')}. A statistic from one of them is invalid.`
     : '';
@@ -102,16 +121,16 @@ Rules:
 - Every statistic must be a specific number (percentage, amount, count, growth rate) that appears on a page your search actually returned.
 - "sentence" must be the exact sentence from that page that contains the number, copied word for word. Never paraphrase it.
 - "sourceUrl" must be the exact URL of the page the sentence came from.
-- Never invent or estimate a number. If fewer than 3 statistics meet these rules, return only those (an empty list is acceptable).
+- Never invent or estimate a number. If fewer than 3 statistics meet these rules, return only those (an empty list is acceptable).${wantSeries ? SERIES_RULES : ''}
 
 Reply with ONLY this JSON — no prose, no code fences, no citation markers or links inside the JSON:
-{"stats":[{"value":"...","label":"...","sentence":"...","sourceUrl":"...","sourceTitle":"...","publishedDate":"YYYY-MM-DD or null"}]}
+{"stats":[{"value":"...","label":"...","sentence":"...","sourceUrl":"...","sourceTitle":"...","publishedDate":"YYYY-MM-DD or null"}]${wantSeries ? SERIES_JSON : ''}}
 - "value": the number exactly as written in the sentence (e.g. "38%", "4.5 million", "Rs 1.2 lakh crore")
-- "label": what the number measures, in plain English (at most 12 words)`;
+- "label": what the number measures, in plain English (at most 12 words)${wantSeries ? SERIES_FIELDS : ''}`;
 }
 
-function buildInput({ keyword, topic, country }) {
-  return `Find 3-6 recent, relevant statistics about "${keyword}"${country ? ` in ${country}` : ''}.
+function buildInput({ keyword, topic, country, wantSeries = false }) {
+  return `Find 3-6 recent, relevant statistics${wantSeries ? ' and up to 2 chartable data series' : ''} about "${keyword}"${country ? ` in ${country}` : ''}.
 Topic: ${topic || keyword}
 Country/market: ${country || 'not specified'}`;
 }
@@ -140,25 +159,79 @@ function urlKey(url) {
 }
 
 // Tolerates code fences or stray prose around the JSON object.
-function parseStatsJson(text) {
+function parseResearchJson(text) {
   const cleaned = String(text || '').replace(/```(?:json)?/gi, '');
   const start = cleaned.indexOf('{');
   const end = cleaned.lastIndexOf('}');
   if (start < 0 || end <= start) return null;
   try {
-    const parsed = JSON.parse(cleaned.slice(start, end + 1));
-    return Array.isArray(parsed?.stats) ? parsed.stats : null;
+    return JSON.parse(cleaned.slice(start, end + 1));
   } catch {
     return null;
   }
 }
 
+function parseStatsJson(text) {
+  const parsed = parseResearchJson(text);
+  return Array.isArray(parsed?.stats) ? parsed.stats : null;
+}
+
+// "1,234.5" -> 1234.5; anything that isn't one plain number -> null.
+export function seriesNumber(value) {
+  const cleaned = String(value ?? '').trim().replace(/,(?=\d)/g, '');
+  if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+// The model's proposed series -> { series, dropped }, with the same code-side
+// source checks as single stats. Numbers are only checked on the source page
+// later (statsVerify.js verifySeries()).
+export function filterSeries(proposed, { sourcesByKey, blocked }) {
+  const series = [];
+  const dropped = [];
+  for (const s of Array.isArray(proposed) ? proposed : []) {
+    const kind = s?.kind === 'trend' ? 'trend' : s?.kind === 'compare' ? 'compare' : null;
+    const title = str(s?.title);
+    const unit = str(s?.unit);
+    const points = (Array.isArray(s?.points) ? s.points : []).map((p) => ({ label: str(p?.label), value: str(String(p?.value ?? '')) }));
+    const parsed = parseReferenceUrl(str(s?.sourceUrl));
+    const source = sourcesByKey.get(urlKey(str(s?.sourceUrl)));
+    let reason = null;
+    if (!kind || !title) reason = 'missing-fields';
+    else if (points.length < MIN_POINTS || points.length > MAX_POINTS) reason = 'point-count';
+    else if (points.some((p) => !p.label || seriesNumber(p.value) === null)) reason = 'bad-point';
+    else if (new Set(points.map((p) => p.label.toLowerCase())).size !== points.length) reason = 'duplicate-label';
+    else if (unit === '%' && points.some((p) => seriesNumber(p.value) < 0 || seriesNumber(p.value) > 100)) reason = 'percent-out-of-range';
+    else if (!parsed) reason = 'invalid-url';
+    else if (isBlocked(parsed.domain, blocked)) reason = 'blocked-domain';
+    else if (!source) reason = 'url-not-in-search-results';
+    else if (hasNonLatinScript(`${title} ${points.map((p) => p.label).join(' ')}`)) reason = 'non-english';
+    if (reason) {
+      dropped.push({ sourceUrl: str(s?.sourceUrl), value: title || '?', reason });
+      continue;
+    }
+    if (series.length >= MAX_SERIES) break;
+    const date = str(s?.publishedDate);
+    series.push({
+      kind,
+      title: toInternationalNumbers(title),
+      unit,
+      points,
+      sourceUrl: preferEnglishUrl(source.url),
+      sourceTitle: str(s?.sourceTitle) || source.title || null,
+      publishedDate: date && date !== 'null' ? date : null,
+    });
+  }
+  return { series, dropped };
+}
+
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
 
-export async function searchStats({ keyword, topic, country, provider, model, blockedDomains, maxUses = 3, generateImpl } = {}) {
+export async function searchStats({ keyword, topic, country, provider, model, blockedDomains, maxUses = 3, wantSeries = false, generateImpl } = {}) {
   if (provider && provider !== 'openai') {
     console.log(`${LOG} skipped — provider=${provider} is not supported (OpenAI only)`);
-    return { stats: [], sources: [], skipped: 'only-openai-supported' };
+    return { stats: [], series: [], sources: [], skipped: 'only-openai-supported' };
   }
   if (!str(keyword)) throw new Error('searchStats: keyword is required');
   if (model) {
@@ -172,8 +245,8 @@ export async function searchStats({ keyword, topic, country, provider, model, bl
 
   const response = await generate({
     model: resolvedModel,
-    instructions: buildInstructions(blocked),
-    input: buildInput({ keyword: str(keyword), topic: str(topic), country: str(country) }),
+    instructions: buildInstructions(blocked, { wantSeries }),
+    input: buildInput({ keyword: str(keyword), topic: str(topic), country: str(country), wantSeries }),
     tools: [{ type: 'web_search' }],
     max_tool_calls: maxUses,
     include: ['web_search_call.action.sources'],
@@ -254,14 +327,17 @@ export async function searchStats({ keyword, topic, country, provider, model, bl
     });
   }
 
+  const seriesResult = wantSeries ? filterSeries(parseResearchJson(text)?.series, { sourcesByKey, blocked }) : { series: [], dropped: [] };
+  dropped.push(...seriesResult.dropped);
+
   const usage = { inputTokens: response.usage?.input_tokens || 0, outputTokens: response.usage?.output_tokens || 0, searches };
   recordUsage({ stage: 'stats-research', model: resolvedModel, usage: response.usage, webSearches: searches });
   console.log(
     `${LOG} keyword="${str(keyword)}" model=${resolvedModel} searches=${searches}/${maxUses} sources=${sources.length} citations=${citations.length} ` +
-      `searchErrors=${searchErrors.length} proposed=${proposed ? proposed.length : 'unparseable'} kept=${stats.length} dropped=${dropped.length} ` +
+      `searchErrors=${searchErrors.length} proposed=${proposed ? proposed.length : 'unparseable'} kept=${stats.length}${wantSeries ? ` series=${seriesResult.series.length}` : ''} dropped=${dropped.length} ` +
       `status=${response.status || 'n/a'} inputTokens=${usage.inputTokens} outputTokens=${usage.outputTokens}`
   );
   for (const d of dropped) console.log(`${LOG} dropped (${d.reason}): ${d.value || '?'} — ${d.sourceUrl || 'no url'}`);
 
-  return { stats, sources, raw: { text, citations, searchErrors, dropped, status: response.status || null, usage, blockedDomains: blocked } };
+  return { stats, series: seriesResult.series, sources, raw: { text, citations, searchErrors, dropped, status: response.status || null, usage, blockedDomains: blocked } };
 }

@@ -81,7 +81,7 @@ test('searchStats: a non-OpenAI provider is skipped without any request', async 
   const { impl, calls } = fakeGenerate(response([]));
   const out = await searchStats({ keyword: 'b2b leads', provider: 'claude', generateImpl: impl });
 
-  assert.deepEqual(out, { stats: [], sources: [], skipped: 'only-openai-supported' });
+  assert.deepEqual(out, { stats: [], series: [], sources: [], skipped: 'only-openai-supported' });
   assert.equal(calls.length, 0);
 });
 

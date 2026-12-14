@@ -82,6 +82,7 @@ export function optionsWithCredits(options, group, componentCredits) {
     if (group === 'ctaMode') return value === 'interactive' ? componentCredits.interactive_cta : null;
     if (group === 'imageCount') return Number(value) * componentCredits.image;
     if (group === 'stats') return value === 'on' ? componentCredits.stats : null;
+    if (group === 'graphs') return value === 'on' ? componentCredits.graphs : null;
     return null;
   };
   return options.map((o) => {
@@ -118,10 +119,29 @@ export function statsOptions(capabilities) {
   return STATS_OPTIONS.map((o) => (o.value === 'on' ? { ...o, disabled: true, title: stats.reason } : o));
 }
 
-// Shown under the cost when the stats component is priced in.
+// Graphs & charts (server: contentPreferences.js graphs option). Graphs are
+// drawn only from verified numbers, so they run the same stats research.
+export const GRAPHS_TITLE = 'Graphs & charts';
+export const GRAPHS_DESCRIPTION = 'Adds up to 3 charts (trends over years and comparisons) drawn from verified public data, each with its source. Turns on the verified stats research too, because charts only use real, checked numbers.';
+export const GRAPHS_OPTIONS = STATS_OPTIONS;
+
+export function showGraphsOption(capabilities) {
+  return Boolean(capabilities?.graphs) && !capabilities.graphs.hidden;
+}
+
+export function graphsOptions(capabilities) {
+  const graphs = capabilities?.graphs;
+  if (!graphs || graphs.available) return GRAPHS_OPTIONS;
+  return GRAPHS_OPTIONS.map((o) => (o.value === 'on' ? { ...o, disabled: true, title: graphs.reason } : o));
+}
+
+// Shown under the cost when the stats or graphs component is priced in.
 export function statsChargeNote(credits) {
-  if (!credits?.breakdown?.some((b) => b.component === 'stats')) return null;
-  return `Data-backed stats are only charged on pages that cite at least ${credits.minBilledStats || 2} verified statistics.`;
+  const has = (c) => credits?.breakdown?.some((b) => b.component === c);
+  const notes = [];
+  if (has('stats')) notes.push(`Data-backed stats are only charged on pages that cite at least ${credits.minBilledStats || 2} verified statistics.`);
+  if (has('graphs')) notes.push('Graphs are only charged on pages where at least one chart is drawn.');
+  return notes.length ? notes.join(' ') : null;
 }
 
 export const TOC_WARNING =
@@ -137,6 +157,7 @@ export const DEFAULT_FORM = {
   customMinWords: '',
   customMaxWords: '',
   stats: 'off',
+  graphs: 'off',
 };
 
 // Saved preferences (GET /content-preferences) → form state.
@@ -156,6 +177,7 @@ export function formFromPreferences(prefs) {
     customMinWords: wc.customMin,
     customMaxWords: wc.customMax,
     stats: prefs?.stats === true ? 'on' : 'off',
+    graphs: prefs?.graphs === true ? 'on' : 'off',
   };
 }
 
@@ -191,6 +213,10 @@ export function buildContentPreferences(form, capabilities) {
   if (form.stats === 'on') {
     if (capabilities?.stats && !capabilities.stats.available) return { value: null, error: capabilities.stats.reason, field: 'stats' };
     out.stats = true;
+  }
+  if (form.graphs === 'on') {
+    if (capabilities?.graphs && !capabilities.graphs.available) return { value: null, error: capabilities.graphs.reason, field: 'graphs' };
+    out.graphs = true;
   }
   return { value: Object.keys(out).length ? out : null, error: null };
 }

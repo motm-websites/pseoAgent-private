@@ -159,3 +159,47 @@ export async function verifyStats({ stats, keyword, fetchImpl, pdfTextImpl, time
   console.log(`${LOG} verify done — checked=${(stats || []).length} kept=${verified.length} dropped=${dropped.length} pagesFetched=${pages.size}`);
   return { stats: verified, dropped };
 }
+
+// Graphs & charts: open each data series' source page and keep the series
+// only if EVERY point's number and its label (year or category) are on it.
+// A chart is all-or-nothing: one missing point drops the whole series.
+// Never throws. `pages` (optional) shares fetches with verifyStats().
+export async function verifySeries({ series, keyword, fetchImpl, pdfTextImpl, timeoutMs, maxBytes, pdfMaxBytes } = {}) {
+  const pages = new Map();
+  const kept = [];
+  const dropped = [];
+  for (const s of Array.isArray(series) ? series : []) {
+    if (!pages.has(s.sourceUrl)) pages.set(s.sourceUrl, fetchPageText(s.sourceUrl, { fetchImpl, pdfTextImpl, timeoutMs, maxBytes, pdfMaxBytes }));
+    let page;
+    try {
+      page = await pages.get(s.sourceUrl);
+    } catch (err) {
+      page = { error: `read-failed ${err?.message || ''}`.trim() };
+    }
+    let reason = page.error ? `page ${page.error}` : null;
+    if (!reason) {
+      const pageNorm = normalizeForMatch(page.text);
+      const points = Array.isArray(s.points) ? s.points : [];
+      const missingNumber = points.find((p) => {
+        const nums = numbersIn(p.value);
+        return !nums.length || !nums.every((n) => hasNumber(pageNorm, n));
+      });
+      const missingLabel = points.find((p) => {
+        const label = normalizeForMatch(p.label);
+        return !label || !pageNorm.includes(label);
+      });
+      if (!points.length) reason = 'no-points';
+      else if (missingNumber) reason = `number-not-on-page (${missingNumber.label}: ${missingNumber.value})`;
+      else if (missingLabel) reason = `label-not-on-page (${missingLabel.label})`;
+      else if (classifySource(s.sourceUrl).classification !== 'CITABLE' && looksLikeSeller(pageNorm, keyword)) reason = 'seller-page-same-industry';
+    }
+    if (reason) {
+      dropped.push({ title: s.title, sourceUrl: s.sourceUrl, reason });
+      console.log(`${LOG} verify dropped series "${s.title}" (${reason}) — ${s.sourceUrl}`);
+    } else {
+      kept.push(s);
+      console.log(`${LOG} verify kept series "${s.title}" (${s.points.length} points) — ${s.sourceUrl}`);
+    }
+  }
+  return { series: kept, dropped };
+}
