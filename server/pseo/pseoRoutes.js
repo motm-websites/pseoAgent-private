@@ -11,6 +11,7 @@ import { planPage } from './pagePlanner.js';
 import { regeneratePiece } from './contentWriter.js';
 import { refreshChartSpecs } from './statCharts.js';
 import { intakeWebsiteUrl } from './websiteUrlIntake.js';
+import { checkWebsiteReachable } from './websiteReachability.js';
 import { readWebsiteSnapshot } from './websiteSnapshot.js';
 import { extractResourcesFromSnapshot } from './resourceExtraction.js';
 import { renderPageTsx, relativeImportPath, findToken } from './renderPage.js';
@@ -198,6 +199,14 @@ router.post('/external-projects', async (req, res) => {
     return res.status(400).json({ error: 'Invalid websiteUrl', details: intakeResult.errors });
   }
   const { normalizedUrl } = intakeResult.data;
+
+  // Refuse an address that doesn't lead to a real site (e.g. a domain with
+  // ".agency" left off): otherwise every live check on this project fails.
+  const reachable = await checkWebsiteReachable(normalizedUrl);
+  if (!reachable.ok) {
+    console.warn(`[pseo:external-projects] website check failed — url=${normalizedUrl} reason=${reachable.reason}`);
+    return res.status(400).json({ error: reachable.error, stage: 'intake' });
+  }
 
   // Best-effort only — a temporarily unreachable site (or one that only
   // returns a bare shell) shouldn't block creating the project; readSite.js
@@ -2737,6 +2746,15 @@ router.post('/analyze-and-run', async (req, res) => {
     return res.status(400).json({ error: 'Invalid websiteUrl', details: intakeResult.errors, stage: 'intake' });
   }
   const { normalizedUrl } = intakeResult.data;
+
+  // Refuse an address that doesn't lead to a real site (e.g. a domain with
+  // ".agency" left off) before any project row is written: otherwise every
+  // live check on this project fails with "fetch failed".
+  const reachable = await checkWebsiteReachable(normalizedUrl);
+  if (!reachable.ok) {
+    console.warn(`[pseo:analyze-and-run] website check failed — url=${normalizedUrl} reason=${reachable.reason}`);
+    return res.status(400).json({ error: reachable.error, stage: 'intake' });
+  }
 
   const snapshot = await readWebsiteSnapshot({ websiteUrl: normalizedUrl });
   const snapshotWarnings = [...(snapshot.warnings || []), ...(snapshot.errors || [])];
