@@ -37,6 +37,13 @@ function validateUrl(raw) {
   if (!parsed.hostname.includes('.')) {
     return 'Enter a valid website URL';
   }
+  // The last part of the domain must look like a real ending (.com, .agency,
+  // .co.in…). The server also checks the domain exists, which catches an
+  // ending that is left off entirely (e.g. "client.forgegrowth").
+  const tld = parsed.hostname.split('.').pop();
+  if (!/^([a-z]{2,63}|xn--[a-z0-9-]{1,59})$/i.test(tld)) {
+    return 'Check the end of the address, for example .com';
+  }
   return '';
 }
 
