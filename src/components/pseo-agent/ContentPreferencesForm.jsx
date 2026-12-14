@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Image as ImageIcon, ListTree, MousePointerClick, FileText, ChartColumn } from 'lucide-react';
+import { Image as ImageIcon, ListTree, MousePointerClick, FileText, ChartColumn, ChartLine } from 'lucide-react';
 import { fetchContentPreferences, saveContentPreferences, estimateCredits } from '../../api.js';
 import Field from '../ui/Field.jsx';
 import Alert, { InlineError } from '../ui/Alert.jsx';
@@ -25,9 +25,13 @@ import {
   statsOptions,
   statsChargeNote,
   showStatsOption,
+  GRAPHS_TITLE,
+  GRAPHS_DESCRIPTION,
+  graphsOptions,
+  showGraphsOption,
 } from '../../lib/contentPreferences.js';
 
-// A project's Content Preferences (images, TOC, CTA, stats, word count),
+// A project's Content Preferences (images, TOC, CTA, stats, graphs, word count),
 // shared by the Content Preferences step of "Create new pages" and by
 // "Automated pages". Pre-filled from the project (server:
 // lpb_projects.content_preferences); save() validates and writes them back.
@@ -167,6 +171,18 @@ export default function ContentPreferencesForm({ prefs, disabled = false }) {
           <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
             {STATS_DESCRIPTION}
             {!capabilities.stats.available ? ` ${capabilities.stats.reason}` : ''}
+          </p>
+        </div>
+      )}
+
+      {showGraphsOption(capabilities) && (
+        <div className="border-t border-gray-100 pt-6">
+          <SectionLabel icon={ChartLine}>{GRAPHS_TITLE}</SectionLabel>
+          <SegmentedControl options={optionsWithCredits(graphsOptions(capabilities), 'graphs', credits?.componentCredits)} value={form.graphs} onChange={set('graphs')} disabled={disabled} />
+          {error.field === 'graphs' && <InlineError>{error.message}</InlineError>}
+          <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
+            {GRAPHS_DESCRIPTION}
+            {!capabilities.graphs.available ? ` ${capabilities.graphs.reason}` : ''}
           </p>
         </div>
       )}

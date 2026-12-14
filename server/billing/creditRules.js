@@ -1,4 +1,5 @@
-import { readContentPreferences, statsRequested } from '../pseo/contentPreferences.js';
+import { readContentPreferences, statsRequested, graphsRequested } from '../pseo/contentPreferences.js';
+import { renderedChartCount } from '../pseo/statCharts.js';
 
 // How many credits a page costs — pure, no I/O. The single source of truth
 // used by the server (reserve/use) and the cost previews the UI asks for.
@@ -13,9 +14,12 @@ import { readContentPreferences, statsRequested } from '../pseo/contentPreferenc
 //   stats            data-backed statistics & charts — only when they can run
 //                    (contentPreferences.js statsRequested()), and charged only
 //                    if MIN_BILLED_STATS verified stats are actually cited
+//   graphs           graphs & charts — only when they can run
+//                    (contentPreferences.js graphsRequested()), and charged
+//                    only if at least one chart is actually on the page
 // Credits per component are admin settings (lpb_credit_settings).
 
-export const DEFAULT_COMPONENT_CREDITS = { content: 10, toc: 2, sticky_cta: 2, interactive_cta: 5, image: 5, stats: 3 };
+export const DEFAULT_COMPONENT_CREDITS = { content: 10, toc: 2, sticky_cta: 2, interactive_cta: 5, image: 5, stats: 3, graphs: 2 };
 export const MIN_BILLED_STATS = 2;
 export const DEFAULT_SECTION_REWRITE_CREDITS = 5;
 export const MAX_BILLED_IMAGES = 2;
@@ -26,6 +30,7 @@ const LABELS = {
   sticky_cta: 'Sticky CTA',
   interactive_cta: 'Interactive CTA',
   stats: 'Data-backed stats',
+  graphs: 'Graphs & charts',
   image1: 'Image 1',
   image2: 'Image 2',
 };
@@ -44,6 +49,7 @@ export function pageComponents(project) {
     sticky_cta: prefs.cta?.placement === 'floating' || prefs.cta?.placement === 'below-toc',
     interactive_cta: prefs.cta?.mode === 'interactive',
     stats: statsRequested(project),
+    graphs: graphsRequested(project),
     images,
   };
 }
@@ -52,7 +58,7 @@ export function pageComponents(project) {
 // components (a page type preset or pageComponents()).
 export function creditsForComponents(components, componentCredits = DEFAULT_COMPONENT_CREDITS) {
   const breakdown = [{ component: 'content', label: LABELS.content, credits: creditValue(componentCredits, 'content') }];
-  for (const key of ['toc', 'sticky_cta', 'interactive_cta', 'stats']) {
+  for (const key of ['toc', 'sticky_cta', 'interactive_cta', 'stats', 'graphs']) {
     if (components?.[key]) breakdown.push({ component: key, label: LABELS[key], credits: creditValue(componentCredits, key) });
   }
   const images = Math.min(Math.max(Number(components?.images) || 0, 0), MAX_BILLED_IMAGES);
@@ -83,6 +89,7 @@ export function deliveredComponents(requested, content) {
     ...requested,
     interactive_cta: Boolean(requested?.interactive_cta && Array.isArray(questions) && questions.length),
     stats: Boolean(requested?.stats && citedStatsCount(content) >= MIN_BILLED_STATS),
+    graphs: Boolean(requested?.graphs && renderedChartCount(content) > 0),
     images: Math.min(Number(requested?.images) || 0, madeImages),
   };
 }

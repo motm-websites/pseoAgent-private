@@ -478,7 +478,7 @@ function formatStatsBlock(stats, usedIds = []) {
   const used = new Set(usedIds.map((id) => String(id).toLowerCase()));
   const lines = stats.map(
     (s) =>
-      `[${String(s.id).toUpperCase()}] ${s.displayValue || s.value} — ${s.label}${s.publishedDate ? ` (${s.publishedDate})` : ''}${used.has(String(s.id).toLowerCase()) ? ' — ALREADY USED earlier on the page, do not use again' : ''}\n    Source sentence: "${s.sentence}"`
+      `[${String(s.id).toUpperCase()}] ${s.displayValue || s.value} — ${s.label}${s.publishedDate ? ` (${s.publishedDate})` : ''}${used.has(String(s.id).toLowerCase()) ? ' — ALREADY USED earlier on the page, do not use again' : ''}\n    ${s.series ? `Verified data series (drawn as a chart on the page; you may mention these points too): ${s.sentence}` : `Source sentence: "${s.sentence}"`}`
   );
   return `\nVerified statistics (checked against their sources; the ONLY statistics this page may use):\n${lines.join('\n')}\n`;
 }

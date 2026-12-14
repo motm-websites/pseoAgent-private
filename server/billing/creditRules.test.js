@@ -21,9 +21,9 @@ test('default preferences (no settings) = content only, 10 credits; the standard
 });
 
 test('preferences map to components: TOC left/right, sticky = floating or below-TOC, interactive, images', () => {
-  assert.deepEqual(pageComponents(project({ toc: { placement: 'left' }, cta: { placement: 'below-toc', mode: 'interactive' }, images: { mode: 'custom', count: 2 } })), { toc: true, sticky_cta: true, interactive_cta: true, stats: false, images: 2 });
-  assert.deepEqual(pageComponents(project({ toc: { placement: 'right' }, cta: { placement: 'floating' } })), { toc: true, sticky_cta: true, interactive_cta: false, stats: false, images: 0 });
-  assert.deepEqual(pageComponents(project({ images: { mode: 'none', count: 0 } })), { toc: false, sticky_cta: false, interactive_cta: false, stats: false, images: 0 });
+  assert.deepEqual(pageComponents(project({ toc: { placement: 'left' }, cta: { placement: 'below-toc', mode: 'interactive' }, images: { mode: 'custom', count: 2 } })), { toc: true, sticky_cta: true, interactive_cta: true, stats: false, graphs: false, images: 2 });
+  assert.deepEqual(pageComponents(project({ toc: { placement: 'right' }, cta: { placement: 'floating' } })), { toc: true, sticky_cta: true, interactive_cta: false, stats: false, graphs: false, images: 0 });
+  assert.deepEqual(pageComponents(project({ images: { mode: 'none', count: 0 } })), { toc: false, sticky_cta: false, interactive_cta: false, stats: false, graphs: false, images: 0 });
 });
 
 test('sticky CTA and interactive CTA add up: TOC + both = 19; everything = 29', () => {
@@ -42,7 +42,7 @@ test('admin-changed credit values are used (e.g. TOC 3)', () => {
 
 test('final charge counts only what was delivered: a failed image or missing interactive questions are not charged', () => {
   const requested = { toc: true, sticky_cta: true, interactive_cta: true, images: 2 };
-  assert.deepEqual(deliveredComponents(requested, { images: [{}], cta: { interactive: null } }), { toc: true, sticky_cta: true, interactive_cta: false, stats: false, images: 1 });
+  assert.deepEqual(deliveredComponents(requested, { images: [{}], cta: { interactive: null } }), { toc: true, sticky_cta: true, interactive_cta: false, stats: false, graphs: false, images: 1 });
   assert.equal(creditsForComponents(deliveredComponents(requested, { images: [{}, {}], cta: { interactive: { questions: [{}] } } })).total, 29);
   assert.equal(deliveredComponents({ images: 1 }, { images: [{}, {}, {}] }).images, 1, 'never more than requested');
 });

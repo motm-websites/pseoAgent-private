@@ -661,7 +661,12 @@ function validateFactual({ content, companyDataText, knowledgeBase }) {
   // A stat's number counts in its source form ("6.5 crore") and in the
   // international form the page uses ("65 million").
   const statNumbers = new Set(
-    (strict ? content.stats : []).flatMap((s) => [...numbersIn(s?.value), ...numbersIn(s?.displayValue || toInternationalNumbers(s?.value))])
+    (strict ? content.stats : []).flatMap((s) => [
+      ...numbersIn(s?.value),
+      ...numbersIn(s?.displayValue || toInternationalNumbers(s?.value)),
+      // A verified data series (Graphs & charts): every point and its label (years).
+      ...(Array.isArray(s?.series?.points) ? s.series.points.flatMap((p) => [...numbersIn(p?.value), ...numbersIn(p?.label)]) : []),
+    ])
   );
   const backedByStat = (claim) => {
     const nums = numbersIn(claim);

@@ -20,6 +20,7 @@ const COMPONENTS = [
   // Must match server/billing/creditRules.js DEFAULT_COMPONENT_CREDITS keys:
   // PUT /api/credits/admin/settings requires every one of them.
   { key: 'stats', label: 'Data-backed statistics & charts (only when 2+ stats are used)' },
+  { key: 'graphs', label: 'Graphs & charts (only when a chart is on the page)' },
 ];
 const MODE_LABEL = { shadow: 'Shadow: usage is recorded, nobody is blocked', enforce: 'Enforce: customers without enough credits are blocked', off: 'Off: credits are not used' };
 
