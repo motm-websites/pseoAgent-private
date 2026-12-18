@@ -129,7 +129,7 @@ export function validateContentPreferences(input, { allowLegacy = false } = {}) 
 // the OpenAI provider (web search is OpenAI-only). The project's own
 // `stats: true` preference is checked on top, by statsRequested().
 function projectProvider(project) {
-  return project?.ai_provider || (process.env.AI_PROVIDER === 'openai' ? 'openai' : 'claude');
+  return project?.ai_provider || (process.env.AI_PROVIDER === 'claude' ? 'claude' : 'openai');
 }
 
 // `hidden`: the option isn't shown at all (master switch off). A Claude

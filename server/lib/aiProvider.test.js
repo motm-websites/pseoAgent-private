@@ -53,17 +53,23 @@ function fakeOpenAIClient({ chunks = ['Hello', ' world'], capture, throwError } 
 
 // ---- 1/2/6/7: provider + model selection, streaming accumulation ----
 
-test('routes to Claude by default when no provider is specified', async () => {
-  let captured = null;
-  const anthropicClient = fakeAnthropicClient({ chunks: ['Claude', ' says hi'], capture: (p) => (captured = p) });
-  const openaiClient = fakeOpenAIClient({ capture: () => assert.fail('OpenAI client must not be called when the default provider is Claude') });
+test('routes to OpenAI GPT-6.1 Terra by default when no provider is specified', async () => {
+  const saved = { p: process.env.AI_PROVIDER, m: process.env.OPENAI_MODEL };
+  delete process.env.AI_PROVIDER;
+  delete process.env.OPENAI_MODEL;
+  try {
+    let captured = null;
+    const anthropicClient = fakeAnthropicClient({ capture: () => assert.fail('Claude must not be called when no provider is specified') });
+    const openaiClient = fakeOpenAIClient({ chunks: ['GPT', ' says hi'], capture: (p) => (captured = p) });
 
-  const result = await generateText({ prompt: 'hi', maxTokens: 123, anthropicClient, openaiClient });
+    const result = await generateText({ prompt: 'hi', maxTokens: 123, anthropicClient, openaiClient });
 
-  assert.equal(result, 'Claude says hi');
-  assert.equal(captured.model, 'claude-sonnet-4-6');
-  assert.equal(captured.max_tokens, 123);
-  assert.equal('max_completion_tokens' in captured, false);
+    assert.equal(result, 'GPT says hi');
+    assert.equal(captured.model, 'gpt-6.1-terra');
+  } finally {
+    if (saved.p !== undefined) process.env.AI_PROVIDER = saved.p;
+    if (saved.m !== undefined) process.env.OPENAI_MODEL = saved.m;
+  }
 });
 
 test('routes to OpenAI when provider="openai" is explicit, with the requested model', async () => {
@@ -108,7 +114,7 @@ test('OpenAI stream accumulation skips chunks with no delta content', async () =
 // ---- 3/4/5: validation ----
 
 test('AI_MODELS / AI_PROVIDERS registry shape', () => {
-  assert.deepEqual(AI_PROVIDERS, ['claude', 'openai']);
+  assert.deepEqual(AI_PROVIDERS, ['openai', 'claude']);
   assert.equal(AI_MODELS.claude.length, 1);
   assert.equal(AI_MODELS.claude[0].id, 'claude-sonnet-4-6');
   assert.deepEqual(

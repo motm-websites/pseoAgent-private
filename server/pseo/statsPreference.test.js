@@ -38,9 +38,9 @@ test('statsCapability: needs the server switch and the OpenAI provider', () =>
     process.env.PSEO_STATS_ENABLED = 'true';
     assert.deepEqual(statsCapability(claude(null)), { available: false, hidden: false, reason: 'Available with OpenAI only.' }, 'Claude: shown, greyed out');
     assert.deepEqual(statsCapability(openai(null)), { available: true, hidden: false, reason: null });
-    assert.equal(statsCapability({}).available, false, 'no provider saved -> server default (claude)');
-    process.env.AI_PROVIDER = 'openai';
-    assert.equal(statsCapability({}).available, true, 'no provider saved -> server default openai');
+    assert.equal(statsCapability({}).available, true, 'no provider saved -> server default (openai)');
+    process.env.AI_PROVIDER = 'claude';
+    assert.equal(statsCapability({}).available, false, 'no provider saved, AI_PROVIDER=claude -> claude');
   }));
 
 test('statsRequested: only when the project option is on AND it can run', () =>
