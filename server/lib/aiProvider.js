@@ -36,7 +36,6 @@ const LOG = '[pseo-ai]';
 // ---- Central model registry (CLAUDE.md-style single source of truth — model
 // names/labels are never hardcoded anywhere else in this codebase). ----
 export const AI_MODELS = {
-  claude: [{ id: 'claude-sonnet-4-6', label: 'Claude Sonnet', description: 'Existing Claude pipeline model' }],
   // First entry = the default model every picker preselects (the UI uses
   // models[0]) — GPT-6.1 Terra, the tested best price/quality choice.
   openai: [
@@ -47,9 +46,17 @@ export const AI_MODELS = {
     { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra', description: 'Older model' },
     { id: 'gpt-5.6-luna', label: 'GPT-5.6 Luna', description: 'Older model, cost-sensitive' },
   ],
+  // Listed after OpenAI so OpenAI is the provider every picker preselects
+  // (the production Anthropic key is dead, see the handover's rule 1).
+  claude: [{ id: 'claude-sonnet-4-6', label: 'Claude Sonnet', description: 'Existing Claude pipeline model' }],
 };
 
-export const AI_PROVIDERS = Object.keys(AI_MODELS); // ['claude', 'openai']
+// The model every new project and every new batch starts on unless someone
+// picks another one: the cost-efficient default (AI_MODELS.openai[0]).
+export const DEFAULT_AI_PROVIDER = 'openai';
+export const DEFAULT_AI_MODEL = AI_MODELS.openai[0].id;
+
+export const AI_PROVIDERS = Object.keys(AI_MODELS); // ['openai', 'claude']
 
 // The server-side default provider/model, used only when a caller passes
 // neither an explicit `provider`/`model` NOR AI_PROVIDER/OPENAI_MODEL/
@@ -57,7 +64,7 @@ export const AI_PROVIDERS = Object.keys(AI_MODELS); // ['claude', 'openai']
 // for an older request/caller. NEW project creation from the UI always sends
 // an explicit provider/model (pseoRoutes.js's POST /analyze-and-run validates
 // this), so this default is never silently relied on for a new project.
-const SERVER_DEFAULT_PROVIDER = 'claude';
+const SERVER_DEFAULT_PROVIDER = DEFAULT_AI_PROVIDER;
 
 export function isValidProvider(provider) {
   return Object.prototype.hasOwnProperty.call(AI_MODELS, provider);
@@ -85,7 +92,7 @@ export function validateProviderModel(provider, model) {
 }
 
 export function defaultModelFor(provider) {
-  if (provider === 'openai') return process.env.OPENAI_MODEL || 'gpt-6.1-terra';
+  if (provider === 'openai') return process.env.OPENAI_MODEL || DEFAULT_AI_MODEL;
   return process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-6';
 }
 
@@ -298,7 +305,7 @@ export function resolveStageRouting(stage, model, env = process.env) {
 // - `provider`/`model`: normally a project's persisted ai_provider/ai_model,
 //   passed down by the calling stage's own aiConfig param. Omit either (or
 //   both) to fall back to AI_PROVIDER/OPENAI_MODEL/ANTHROPIC_MODEL env vars,
-//   then to SERVER_DEFAULT_PROVIDER('claude') — existing/backwards-compatible
+//   then to SERVER_DEFAULT_PROVIDER('openai') — existing/backwards-compatible
 //   behavior for any caller that doesn't pass an explicit selection.
 // - `stage`: a short label (e.g. 'keyword-planning', 'content-writing') for
 //   the structured log line below — never required, defaults to
@@ -321,7 +328,7 @@ export async function generateText({
   cacheKey,
   cacheParts,
 }) {
-  const resolvedProvider = provider || (process.env.AI_PROVIDER === 'openai' ? 'openai' : SERVER_DEFAULT_PROVIDER);
+  const resolvedProvider = provider || (process.env.AI_PROVIDER === 'claude' ? 'claude' : SERVER_DEFAULT_PROVIDER);
 
   if (provider) {
     // An explicit provider was passed (a real project's saved aiConfig, not

@@ -75,10 +75,9 @@ export default function PseoAgentAddPages() {
     setServerError('');
     setStatus('loading');
     try {
-      // Changing the model here is a permanent, project-level setting
-      // (PATCH /projects/:id/ai-config), not scoped to just this batch —
-      // every future generation for this project uses it too. Only written
-      // if the user actually changed the pre-filled selection.
+      // The picker starts every batch on GPT-6.1 Terra (AiModelPicker.jsx).
+      // The choice is saved to the project before planning, so this batch
+      // uses it. Only written when it differs from what the project has.
       await aiChoice.save();
 
       const result = await planNextPseoBatch({
