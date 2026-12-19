@@ -21,7 +21,19 @@ export async function requireAuth(req, res, next) {
   if (!match) {
     return res.status(401).json({ error: 'missing bearer token' });
   }
-  const { data, error } = await supabase.auth.getUser(match[1]);
+  // SCRUM-149 (same fix as LPB 877620f / SCRUM-141): requireAuth runs outside
+  // the async error wrapper, so a THROWN getUser() (malformed token the
+  // client library chokes on) used to escape as an unhandled rejection and
+  // leave the request hanging instead of answering 401.
+  let data, error;
+  try {
+    ({ data, error } = await supabase.auth.getUser(match[1]));
+  } catch (err) {
+    if (isAuthRetryableFetchError(err)) {
+      return res.status(503).json({ error: 'authentication service temporarily unavailable, please retry' });
+    }
+    return res.status(401).json({ error: 'invalid or expired token' });
+  }
   if (error) {
     if (isAuthRetryableFetchError(error)) {
       return res.status(503).json({ error: 'authentication service temporarily unavailable, please retry' });
