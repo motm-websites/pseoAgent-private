@@ -36,6 +36,7 @@ import {
   recheckPseoEntryLive,
 } from '../api.js';
 import { formatExactTimestamp } from '../lib/formatTimestamp.js';
+import { projectBadge } from '../lib/pseoStatus.js';
 import Field from '../components/ui/Field.jsx';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../components/ui/Card.jsx';
@@ -1018,6 +1019,8 @@ export default function PseoAgentRun() {
   // regenerating anything already done.
   const stoppedEarly = !running && runEntryCount > 0 && doneCount < runEntryCount;
   const stoppedByUserCount = entries.filter((e) => e.generation_status === 'stopped').length;
+  // Same reading of the pages as the dashboard card (SCRUM-161).
+  const badge = projectBadge({ entries: entries.filter((e) => !DRIP_STATUSES.has(e.generation_status)), running, scheduledCount });
   const websiteAnalyzed = entries.length > 0 || Boolean(data.plan);
 
   const sourceStageState = targetStageState(sourceTarget);
@@ -1081,9 +1084,7 @@ export default function PseoAgentRun() {
                 <h1 className="text-xl font-bold text-gray-900 tracking-tight pt-1.5 truncate">{project.companyName}</h1>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <Badge tone={running ? 'running' : isComplete ? 'live' : 'neutral'}>
-                  {running ? 'Running' : isComplete ? 'Complete' : scheduledCount > 0 ? 'Scheduled' : 'Idle'}
-                </Badge>
+                <Badge tone={badge.tone}>{badge.label}</Badge>
                 {running && (
                   <Button variant="danger" size="sm" loading={stoppingRun} onClick={() => handleStop(null)}>
                     <Square className="w-3.5 h-3.5" /> Stop
@@ -1185,7 +1186,9 @@ export default function PseoAgentRun() {
 
           {isComplete && (
             <Card className="text-center">
-              <p className="text-sm font-medium text-gray-900 mb-1">Publishing complete</p>
+              <p className="text-sm font-medium text-gray-900 mb-1">
+                {badge.label === 'Complete' ? 'Publishing complete' : 'Publishing finished: some pages are not live yet'}
+              </p>
               <p className="text-sm text-gray-500">
                 {entries.length} requested · {liveCount} live · {committedCount} committed
                 {failedCount ? ` · ${failedCount} failed` : ''}

@@ -55,5 +55,31 @@ export function summarizeRunStatus(statusResult) {
   if (liveCount === 0) {
     return { label: 'Needs attention', tone: 'failed' };
   }
+  // SCRUM-161: published but not confirmed live (e.g. stopped mid-publish,
+  // or the site isn't serving the page) is not a success either.
+  const notLiveCount = entries.filter((e) => NOT_LIVE_STATUSES.has(e.generation_status)).length;
+  if (notLiveCount > 0) {
+    return { label: `${liveCount} live, ${notLiveCount} not live yet`, tone: 'failed' };
+  }
   return { label: `${liveCount} page${liveCount === 1 ? '' : 's'} live`, tone: 'live' };
+}
+
+// Published (committed) but never confirmed live.
+const NOT_LIVE_STATUSES = new Set(['committed', 'verification_failed']);
+
+// SCRUM-161: the project page's top-right badge, from the SAME reading of the
+// pages as the dashboard card (summarizeRunStatus above), so the two never
+// disagree ("Complete" inside a project the dashboard calls "Needs
+// attention"). "Complete" only when every page of the run is live.
+// entries: the run's pages (drip-scheduled ones excluded by the caller).
+export function projectBadge({ entries = [], running = false, scheduledCount = 0 }) {
+  if (running) return { label: 'Running', tone: 'running' };
+  if (!entries.length) return { label: scheduledCount > 0 ? 'Scheduled' : 'Idle', tone: 'neutral' };
+  if (entries.some((e) => e.generation_status === 'stopped')) return { label: 'Stopped', tone: 'neutral' };
+  const settled = entries.every((e) => TERMINAL_STATUSES.has(e.generation_status));
+  if (!settled) return { label: scheduledCount > 0 ? 'Scheduled' : 'Idle', tone: 'neutral' };
+  if (entries.every((e) => e.generation_status === 'live')) {
+    return scheduledCount > 0 ? { label: 'Scheduled', tone: 'neutral' } : { label: 'Complete', tone: 'live' };
+  }
+  return { label: 'Needs attention', tone: 'failed' };
 }
