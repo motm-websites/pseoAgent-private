@@ -977,7 +977,9 @@ test('wordpress/rank math: Rank Math not active (rest_no_route) — publish stil
   assert.equal(result.success, true);
   assert.equal(result.seoMeta.status, 'skipped');
   assert.match(result.message, /not saved: Rank Math REST endpoint not found/);
-  assert.equal(state.pageFetches.filter((u) => u.includes('pseo_verify=')).length, 0, 'no read-back when nothing was saved');
+  // SCRUM-162: the live page IS read back for its meta description, since
+  // another SEO plugin may print it from the excerpt.
+  assert.equal(state.pageFetches.filter((u) => u.includes('pseo_verify=')).length, 1);
 });
 
 test('wordpress/rank math: WordPress returns no post id — the metadata cannot be saved; the publish succeeds with a warning', async () => {
@@ -1210,4 +1212,31 @@ test('GitHub regression: verifyTargetCredentials("github") still fails cleanly o
   const result = await verifyTargetCredentials({ method: 'github', config: { owner: 'acme', repo: 'site' }, token: 'ghp_x' });
   assert.equal(result.ok, false);
   assert.match(result.error, /write \(push\) access/i);
+});
+
+// ---- SCRUM-162: meta description on WordPress sites ----
+
+test('wordpress: the meta description is also sent as the post excerpt (SEO plugins fall back to it)', async () => {
+  const { fetchImpl, state } = fakeWordpress();
+  await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
+  assert.equal(state.postRequests[0].body.excerpt, RM_META.description);
+});
+
+test('wordpress: no Rank Math and no description on the live page -> a clear warning on the page', async () => {
+  const { fetchImpl } = fakeWordpress({ rankMath: 'no_route', pageHtml: '<title>X</title>' });
+  const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
+  assert.equal(result.success, true);
+  assert.match(result.warning, /No meta description on the live page.*Install Rank Math/);
+});
+
+test('wordpress: no Rank Math but another SEO plugin prints the description -> no warning', async () => {
+  const { fetchImpl } = fakeWordpress({ rankMath: 'no_route', pageHtml: `<title>X</title><meta name="description" content="${RM_META.description}">` });
+  const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
+  assert.equal(result.warning, undefined);
+});
+
+test('wordpress: Rank Math saved but the live page shows a different description -> warning on the page', async () => {
+  const { fetchImpl } = fakeWordpress({ pageHtml: `<title>${RM_META.title}</title>` });
+  const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
+  assert.match(result.warning, /not showing on the live page yet.*meta description is "\(none\)"/);
 });

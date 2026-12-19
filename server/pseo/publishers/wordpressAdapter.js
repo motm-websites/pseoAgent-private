@@ -567,6 +567,12 @@ export async function deployToWordpressTarget({ target, entry, content, siteProf
   }
 
   const payload = { title, slug, content: bodyHtml, status: 'publish' };
+  // SCRUM-162: the meta description also goes in the post excerpt. WordPress
+  // core never prints a <meta name="description">; SEO plugins do, and Yoast,
+  // All in One SEO, SEOPress and Rank Math all fall back to the excerpt when
+  // their own field is empty, so this reaches the page on more sites.
+  const excerpt = typeof content?.meta?.description === 'string' ? content.meta.description.trim() : '';
+  if (excerpt) payload.excerpt = excerpt;
 
   // Rank Math SEO metadata (buildRankMathMeta() above) — only attached when
   // at least one real field exists, so a page with no meta.title/description/
@@ -692,14 +698,21 @@ async function withSeoMeta({ siteUrl, headers, postId, url, link, rankMathMeta, 
     };
   }
   if (saved.status === 'skipped') {
+    // SCRUM-162: no Rank Math. Another SEO plugin may still print the
+    // description (from the excerpt): check the live page, and say plainly
+    // when it has none instead of reporting the page as fully fine.
+    const descOnly = rankMathMeta.rank_math_description ? { rank_math_description: rankMathMeta.rank_math_description } : {};
+    const readBack = await readBackRankMathMeta({ pageUrl: link || url, meta: descOnly, fetchImpl });
+    console.log(`${LOG} no Rank Math — meta description read-back postId=${postId} verified=${readBack.verified} (${readBack.detail})`);
     return {
       success: true,
       provider: 'wordpress',
       deploymentId: postId,
       url,
       filePath: null,
-      seoMeta: saved,
-      message: `${postMessage} Rank Math SEO metadata not saved: ${saved.detail}.`,
+      seoMeta: { ...saved, verified: readBack.verified, readBack: readBack.detail },
+      ...(readBack.verified === false ? { warning: NO_SEO_PLUGIN_WARNING } : {}),
+      message: `${postMessage} Rank Math SEO metadata not saved: ${saved.detail}.${readBack.verified === false ? ` ${NO_SEO_PLUGIN_WARNING}` : ''}`,
     };
   }
 
@@ -713,9 +726,15 @@ async function withSeoMeta({ siteUrl, headers, postId, url, link, rankMathMeta, 
     url,
     filePath: null,
     seoMeta: { ...saved, verified: readBack.verified, readBack: readBack.detail },
+    // SCRUM-162: a live page that doesn't show the saved values is flagged on
+    // the page row, not only buried in the publish message.
+    ...(readBack.verified === false ? { warning: `SEO title/description not showing on the live page yet (${readBack.detail.replace(/^live page does not show the saved SEO values yet — /, '')}). A page cache can delay it; if it stays, Re-publish.` } : {}),
     message: `${postMessage} Rank Math SEO metadata saved (${fieldNames})${readBack.verified === false ? ` — warning: ${readBack.detail}` : ''}.`,
   };
 }
+
+export const NO_SEO_PLUGIN_WARNING =
+  'No meta description on the live page: WordPress itself never adds one, and this site has no SEO plugin that does. Install Rank Math (free) on the site, then Re-publish.';
 
 // Permanently deletes a page previously published via this WordPress
 // target. This adapter never stores the created post's numeric id anywhere
