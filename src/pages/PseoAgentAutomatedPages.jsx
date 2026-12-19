@@ -44,7 +44,24 @@ function addDaysLabel(days) {
   d.setDate(d.getDate() + days);
   return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 }
-const ACCEPT = '.csv,.xlsx,.docx,.txt';
+// Must match SUPPORTED_EXTENSIONS in server/pseo/bulkKeywords.js.
+const SUPPORTED_EXTENSIONS = ['csv', 'xlsx', 'docx', 'txt'];
+const ACCEPT = SUPPORTED_EXTENSIONS.map((e) => `.${e}`).join(',');
+const SUPPORTED_LABEL = 'CSV, Excel (.xlsx), Word (.docx) or a text file (.txt)';
+
+// SCRUM-155: the browser's "All files" option lets any file through the
+// picker's accept filter, so every picked file is checked here too, before
+// the "Read keywords" button can be used. The server checks again.
+function checkKeywordFile(picked) {
+  if (!picked) return '';
+  const name = String(picked.name || '');
+  const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  if (!SUPPORTED_EXTENSIONS.includes(ext)) {
+    return `"${name}" can't be used. Only ${SUPPORTED_LABEL} files are supported.`;
+  }
+  if (!picked.size) return `"${name}" is empty. Add one keyword per line (or per row) and upload it again.`;
+  return '';
+}
 const POLL_MS = 3000;
 
 const REMOVED_REASON = {
@@ -338,6 +355,14 @@ export default function PseoAgentAutomatedPages() {
                     accept={ACCEPT}
                     onChange={(e) => {
                       const picked = e.target.files?.[0] || null;
+                      const problem = checkKeywordFile(picked);
+                      if (problem) {
+                        setFile(null);
+                        setError(problem);
+                        e.target.value = '';
+                        return;
+                      }
+                      setError('');
                       setFile(picked);
                       if (picked && !contentType) setPicker('pick');
                     }}
