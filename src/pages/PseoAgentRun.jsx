@@ -139,6 +139,15 @@ const ACTIVE_STATUSES = new Set(['generating', 'publishing', 'verifying']);
 // resume/continue/re-publish action.
 // Published but not confirmed live: "Check live again" re-runs only the live check.
 const RECHECK_STATUSES = new Set(['committed', 'verification_failed']);
+
+// SCRUM-150: what to tell the user once Regenerate returns. null for a stop
+// (the row already says "Stopped").
+function regenerateNotice(result) {
+  if (!result || result.stopped) return null;
+  if (result.live) return { tone: 'success', text: 'Page regenerated and live. The new version has replaced the old one.' };
+  if (result.published === false) return { tone: 'warning', text: `Page regenerated, but not published: ${result.message || 'no publishing connection'}` };
+  return { tone: 'warning', text: 'Page regenerated and published, but not confirmed live yet. See the status above.' };
+}
 const RESUMABLE_STATUSES = new Set(['generated', 'committed', 'verification_failed', 'stopped', 'failed']);
 
 // Distinguishes what a resume/continue/re-publish click should say it will
@@ -470,6 +479,8 @@ function EntryRow({
   onRegenerate,
   regenerating,
   regenerateError,
+  regenerateNotice,
+  onDismissRegenerateNotice,
   onDelete,
   deleting,
   deleteError,
@@ -568,6 +579,11 @@ function EntryRow({
       {recheckNote && <p className="text-xs text-gray-500 mt-1 break-words">{recheckNote}</p>}
       <InlineError>{retryError}</InlineError>
       <InlineError>{regenerateError}</InlineError>
+      {regenerateNotice && (
+        <Alert tone={regenerateNotice.tone} className="mt-2" onDismiss={onDismissRegenerateNotice}>
+          {regenerateNotice.text}
+        </Alert>
+      )}
       <InlineError>{deleteError}</InlineError>
 
       {(liveSince || lastEdited) && (
@@ -768,6 +784,8 @@ export default function PseoAgentRun() {
   const [recheckNotes, setRecheckNotes] = useState({});
   const [regeneratingId, setRegeneratingId] = useState(null);
   const [regenerateErrors, setRegenerateErrors] = useState({});
+  // SCRUM-150: a confirmation once Regenerate finishes, per page.
+  const [regenerateNotices, setRegenerateNotices] = useState({});
   const [deletingId, setDeletingId] = useState(null);
   const [deleteErrors, setDeleteErrors] = useState({});
   const [resuming, setResuming] = useState(false);
@@ -893,8 +911,15 @@ export default function PseoAgentRun() {
       delete next[entry.id];
       return next;
     });
+    setRegenerateNotices((prev) => {
+      const next = { ...prev };
+      delete next[entry.id];
+      return next;
+    });
     try {
-      await regeneratePseoEntry(projectId, entry.id, feedback);
+      const result = await regeneratePseoEntry(projectId, entry.id, feedback);
+      const notice = regenerateNotice(result);
+      if (notice) setRegenerateNotices((prev) => ({ ...prev, [entry.id]: notice }));
     } catch (err) {
       setRegenerateErrors((prev) => ({ ...prev, [entry.id]: err.message }));
     } finally {
@@ -1178,6 +1203,14 @@ export default function PseoAgentRun() {
                     onRegenerate={(feedback) => handleRegenerate(entry, feedback)}
                     regenerating={regeneratingId === entry.id}
                     regenerateError={regenerateErrors[entry.id]}
+                    regenerateNotice={regenerateNotices[entry.id]}
+                    onDismissRegenerateNotice={() =>
+                      setRegenerateNotices((prev) => {
+                        const next = { ...prev };
+                        delete next[entry.id];
+                        return next;
+                      })
+                    }
                     onDelete={() => handleDelete(entry)}
                     deleting={deletingId === entry.id}
                     deleteError={deleteErrors[entry.id]}
