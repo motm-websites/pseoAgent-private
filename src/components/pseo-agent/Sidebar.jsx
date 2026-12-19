@@ -1,5 +1,5 @@
 import { Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Activity, Rocket, Globe, ChevronsLeft, ChevronsRight, Sparkles, FilePlus2, Coins, Layers } from 'lucide-react';
+import { LayoutDashboard, Activity, Rocket, Globe, ChevronsLeft, ChevronsRight, Sparkles, FilePlus2, Coins, Layers, UserRound } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth.js';
 
 // The persistent left navigation. Two sections:
@@ -149,6 +149,10 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
               see IS_LPB_EMBED's own comment above. */}
           {!IS_LPB_EMBED && (
             <SidebarLink to="/credits" icon={Coins} label="Credits" active={location.pathname === '/credits'} collapsed={collapsed} onClick={onCloseMobile} />
+          )}
+          {/* SCRUM-166: name and email settings (the LPB embed has its own). */}
+          {!IS_LPB_EMBED && (
+            <SidebarLink to="/profile" icon={UserRound} label="Profile" active={location.pathname === '/profile'} collapsed={collapsed} onClick={onCloseMobile} />
           )}
         </nav>
 

@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { LogOut } from 'lucide-react';
+import { LogOut, UserRound } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth.js';
 
 // Avatar-initial + dropdown, replacing the old plain "Sign out" text link —
 // the account-identity piece the sidebar/top-bar reference calls for.
 // Reuses the existing useAuth()/signOut() exactly as before; this is
 // presentation only, no new auth logic.
+// The LPB embed has its own account Settings page (SCRUM-166).
+const IS_LPB_EMBED = import.meta.env.VITE_EMBED_MODE === 'lpb';
+
 function initialFor(user) {
   const name = user?.user_metadata?.full_name?.trim();
   if (name) return name[0].toUpperCase();
@@ -51,6 +54,18 @@ export default function UserProfileMenu() {
             <p className="text-sm font-medium text-gray-900 truncate">{user.user_metadata?.full_name || 'Your account'}</p>
             <p className="text-xs text-gray-400 truncate">{user.email}</p>
           </div>
+          {!IS_LPB_EMBED && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                navigate('/profile');
+              }}
+              className="w-full flex items-center gap-2 px-3.5 py-2.5 text-sm text-gray-600 hover:bg-gray-50 transition-colors"
+            >
+              <UserRound className="w-3.5 h-3.5" /> Profile
+            </button>
+          )}
           <button
             type="button"
             onClick={handleSignOut}
