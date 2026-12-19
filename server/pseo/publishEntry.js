@@ -551,12 +551,30 @@ export function decidePublishVerificationOutcome({ verify, expectedUrl, publishR
   return { live: false, fields: { generation_status: 'committed', generation_error: errMsg, ...recheckFields(expectedUrl, nowIso) } };
 }
 
+// Never checked, or the last check couldn't reach the site / errored: check
+// (again) before publishing, so a fixed address is picked up on its own.
+export function needsUrlCheck(urlCheck) {
+  return !urlCheck || urlCheck.status === 'unreachable' || urlCheck.status === 'error';
+}
+
 // A page committed to a connection whose folder the site doesn't serve.
 export function notServingFields(target, expectedUrl, now = new Date()) {
   const check = target.config?.urlCheck || {};
   const served = (check.suggestions || []).map((s) => `${s.folder}/`).join(', ');
-  const detail = `${check.folder || 'this folder'}/ in ${target.config?.owner}/${target.config?.repo} is not served by the site${served ? `; folders it does serve: ${served}` : ''}`;
+  const site = check.site ? ` at ${check.site}` : '';
+  const detail = `${check.folder || 'this folder'}/ in ${target.config?.owner}/${target.config?.repo} is not served by the site${site}${served ? `; folders it does serve: ${served}` : ''}${check.site ? `. If ${check.site} is not the site built from this repository, the project's website address is wrong` : ''}`;
   return { generation_status: 'committed', generation_error: `Not deployed: ${NOT_SERVING_MESSAGE} (${detail})`, ...recheckFields(expectedUrl, now.toISOString()) };
+}
+
+// A page whose publish was stopped right after its commit (SCRUM-161).
+export function stoppedAfterCommitFields(expectedUrl, now = new Date()) {
+  return {
+    generation_status: 'stopped',
+    stopped_by_user: true,
+    stopped_at_stage: 'publishing',
+    generation_error: 'Stopped after the page was saved to GitHub: the live site was not updated. Click Re-publish to finish.',
+    ...recheckFields(expectedUrl, now.toISOString()),
+  };
 }
 
 // Saved on a published-but-not-live page so liveRecheck.js can check it again.
@@ -658,6 +676,18 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
   if (Object.keys(stamp).length) {
     const { error: stampError } = await updateEntryFields(entry.id, stamp, { logTag });
     if (stampError) console.warn(`${logTag} saving publish_target_id/site_shell_hash failed (harmless):`, stampError);
+  }
+
+  // SCRUM-161: Stop clicked while the commit was in flight. The commit can't
+  // be taken back, but nothing after it (site rebuild, live check) runs, and
+  // the page reads "Stopped" with a note, not a half-finished publish.
+  if (shouldStop()) {
+    const expectedUrl = resolveExpectedLiveUrl({ publishResult, targetMethod: target.method, sourceUrl: project?.source_url || null });
+    const fields = stoppedAfterCommitFields(expectedUrl);
+    const { error: updateError } = await updateEntryFields(entry.id, fields, { logTag });
+    if (updateError) console.error(`${logTag} saving the stopped-after-commit result failed:`, updateError);
+    console.log(`${logTag} stopped by user right after the commit — no rebuild or live check — entryId=${entry.id}`);
+    return { ...publishResult, committed: true, live: false, stopped: true, liveUrl: null, expectedUrl, verify: null };
   }
 
   // The connection's URL check (urlProbe.js) found the site doesn't serve its
@@ -886,7 +916,7 @@ export async function publishViaConnectedTargets({ project, entry, content, blue
   // A GitHub connection whose page URL was never checked (urlProbe.js): check
   // it now against the pages already in its folder (never a probe commit
   // here), so this publish and its live check use the URL that really works.
-  if (project.source_url && !deploymentTarget && sourceTarget?.method === 'github' && !sourceTarget.config?.urlCheck) {
+  if (project.source_url && !deploymentTarget && sourceTarget?.method === 'github' && needsUrlCheck(sourceTarget.config?.urlCheck)) {
     const checked = await (deps.runUrlCheck || runUrlCheck)({ target: sourceTarget, project, allowProbe: false });
     if (checked?.config) {
       sourceTarget = { ...sourceTarget, config: checked.config };

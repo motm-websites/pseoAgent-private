@@ -15,6 +15,7 @@ import PseoAgentCredits from './pages/PseoAgentCredits.jsx';
 import PseoAgentRun from './pages/PseoAgentRun.jsx';
 import PseoAgentConnections from './pages/PseoAgentConnections.jsx';
 import PseoAgentPublishedPages from './pages/PseoAgentPublishedPages.jsx';
+import PseoAgentProfile from './pages/PseoAgentProfile.jsx';
 
 function RequireAuth({ children }) {
   const { user, loading } = useAuth();
@@ -162,6 +163,17 @@ export default function App() {
             <RequireAuth>
               <HiddenInEmbed>
                 <PseoAgentCredits />
+              </HiddenInEmbed>
+            </RequireAuth>
+          }
+        />
+        {/* SCRUM-166: name and email. Not in the LPB embed, which has its own Settings page. */}
+        <Route
+          path="/profile"
+          element={
+            <RequireAuth>
+              <HiddenInEmbed>
+                <PseoAgentProfile />
               </HiddenInEmbed>
             </RequireAuth>
           }

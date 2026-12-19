@@ -179,6 +179,13 @@ app.use('/api/pseo/bulk', pseoBulkRouter);
 app.use('/api/pseo', pseoRouter);
 app.use('/api/domains', domainsRouter);
 
+// SCRUM-149 (same as LPB 877620f): any /api/* path no router above matched
+// answers a JSON 404 — never Express's HTML "Cannot GET" page, and never
+// anything that could read as a 200 success.
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: 'Not found' });
+});
+
 // Global error-handling middleware — MUST be registered LAST, after every
 // route/router above, and MUST take exactly 4 args (err, req, res, next)
 // for Express to recognize it as an error handler rather than a normal

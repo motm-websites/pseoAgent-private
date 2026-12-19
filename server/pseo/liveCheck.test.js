@@ -208,3 +208,10 @@ test('waitForRebuild: still 404 at the end -> a timeout (page stays "committed",
     }
   );
 });
+
+test('SCRUM-159: a host that does not exist is reported as a website-address problem', async () => {
+  const { networkErrorReason } = await import('./liveCheck.js');
+  const err = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } });
+  assert.match(networkErrorReason(err, 'https://testify-solutions.forgegrowth/pseo-pages/a.html'), /testify-solutions\.forgegrowth does not exist \(ENOTFOUND\).*website address/);
+  assert.match(networkErrorReason(new TypeError('fetch failed'), 'https://x.com/a'), /^network error: fetch failed$/);
+});

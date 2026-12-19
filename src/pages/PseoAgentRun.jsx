@@ -36,6 +36,7 @@ import {
   recheckPseoEntryLive,
 } from '../api.js';
 import { formatExactTimestamp } from '../lib/formatTimestamp.js';
+import { projectBadge } from '../lib/pseoStatus.js';
 import Field from '../components/ui/Field.jsx';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../components/ui/Card.jsx';
@@ -138,6 +139,15 @@ const ACTIVE_STATUSES = new Set(['generating', 'publishing', 'verifying']);
 // resume/continue/re-publish action.
 // Published but not confirmed live: "Check live again" re-runs only the live check.
 const RECHECK_STATUSES = new Set(['committed', 'verification_failed']);
+
+// SCRUM-150: what to tell the user once Regenerate returns. null for a stop
+// (the row already says "Stopped").
+function regenerateNotice(result) {
+  if (!result || result.stopped) return null;
+  if (result.live) return { tone: 'success', text: 'Page regenerated and live. The new version has replaced the old one.' };
+  if (result.published === false) return { tone: 'warning', text: `Page regenerated, but not published: ${result.message || 'no publishing connection'}` };
+  return { tone: 'warning', text: 'Page regenerated and published, but not confirmed live yet. See the status above.' };
+}
 const RESUMABLE_STATUSES = new Set(['generated', 'committed', 'verification_failed', 'stopped', 'failed']);
 
 // Distinguishes what a resume/continue/re-publish click should say it will
@@ -178,6 +188,18 @@ function describeTarget(target) {
 //   - lpb_pseo_publish_targets.status === 'verified' -> 'done'
 //   - lpb_pseo_publish_targets.status === 'failed' -> 'failed'
 //   - anything else (a row exists but isn't resolved yet) -> 'active'
+// SCRUM-156: a connection that failed its check (or was never checked) is
+// shown as such, never as if it were set up and in use. Only verified
+// connections are ever published through.
+function TargetHealth({ target }) {
+  if (!target || target.status === 'verified') return null;
+  return (
+    <span className={`font-medium ${target.status === 'failed' ? 'text-danger' : 'text-warning'}`}>
+      · {target.status === 'failed' ? 'not working (connection failed), not used' : 'not verified yet, not used'}. Fix it in Manage Connections.
+    </span>
+  );
+}
+
 function targetStageState(target) {
   if (!target) return 'pending';
   if (target.status === 'verified') return 'done';
@@ -321,6 +343,21 @@ function EditModal({ entryId, keyword, onClose, onSavedContent }) {
     });
   }
 
+  // SCRUM-147: the page's SEO keywords (focus + other), editable after launch.
+  const [newKeyword, setNewKeyword] = useState('');
+  function setKeywords(primary, secondary) {
+    setSaved(false);
+    setContent((prev) => ({ ...prev, meta: { ...prev.meta, primaryKeyword: primary, secondaryKeywords: secondary } }));
+  }
+  function addKeyword() {
+    const kw = newKeyword.trim().replace(/\s+/g, ' ');
+    if (!kw) return;
+    const others = content.meta?.secondaryKeywords || [];
+    const all = [content.meta?.primaryKeyword || '', ...others].map((k) => String(k).toLowerCase());
+    if (!all.includes(kw.toLowerCase())) setKeywords(content.meta?.primaryKeyword || '', [...others, kw]);
+    setNewKeyword('');
+  }
+
   function updateSection(index, value) {
     setSaved(false);
     setContent((prev) => {
@@ -389,6 +426,54 @@ function EditModal({ entryId, keyword, onClose, onSavedContent }) {
         {content && (
           <>
             <Field label="Meta title" value={content.meta?.title || ''} onChange={(e) => updateField('metaTitle', e.target.value)} />
+            <div className="rounded-xl border border-gray-200 p-3.5 space-y-2.5">
+              <p className="text-sm font-medium text-gray-700">SEO keywords</p>
+              <Field
+                label="Focus keyword"
+                value={content.meta?.primaryKeyword || ''}
+                onChange={(e) => setKeywords(e.target.value, content.meta?.secondaryKeywords || [])}
+                helperText="The main search phrase this page targets. The page address stays the same."
+              />
+              <div>
+                <span className="block text-sm font-medium text-gray-700 mb-1.5">Other keywords</span>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {(content.meta?.secondaryKeywords || []).length === 0 && <span className="text-xs text-gray-400">None yet.</span>}
+                  {(content.meta?.secondaryKeywords || []).map((kw, i) => (
+                    <span key={`${kw}-${i}`} className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2.5 py-1 text-xs text-gray-700">
+                      {kw}
+                      <button
+                        type="button"
+                        aria-label={`Remove ${kw}`}
+                        className="text-gray-400 hover:text-danger"
+                        onClick={() => setKeywords(content.meta?.primaryKeyword || '', (content.meta?.secondaryKeywords || []).filter((_, j) => j !== i))}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    value={newKeyword}
+                    onChange={(e) => setNewKeyword(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addKeyword();
+                      }
+                    }}
+                    placeholder="Add a keyword"
+                    className="flex-1 rounded-lg border-gray-300 text-sm shadow-sm focus:border-accent focus:ring-accent"
+                  />
+                  <Button size="sm" variant="secondary" onClick={addKeyword} disabled={!newKeyword.trim()}>
+                    Add
+                  </Button>
+                </div>
+                <span className="block text-xs text-gray-400 mt-1.5 leading-relaxed">
+                  Saved with the page and used when you rewrite a section. Re-publish to update the live page's SEO settings.
+                </span>
+              </div>
+            </div>
             <Field
               as="textarea"
               rows={2}
@@ -469,6 +554,8 @@ function EntryRow({
   onRegenerate,
   regenerating,
   regenerateError,
+  regenerateNotice,
+  onDismissRegenerateNotice,
   onDelete,
   deleting,
   deleteError,
@@ -516,6 +603,11 @@ function EntryRow({
         </p>
       )}
 
+      {/* A live page can still carry a non-blocking warning from its publish
+          (e.g. WordPress showing no meta description, SCRUM-162). */}
+      {entry.generation_status === 'live' && entry.generation_error && (
+        <p className="text-xs text-amber-600 mt-2 break-words">{entry.generation_error}</p>
+      )}
       {entry.generation_status === 'failed' && entry.generation_error && (
         <p className="text-xs text-danger mt-2 break-words">{entry.generation_error}</p>
       )}
@@ -556,11 +648,17 @@ function EntryRow({
           <span className="font-medium text-gray-700">
             {entry.stopped_at_stage === 'generating' ? 'Generating' : entry.stopped_at_stage === 'verifying' ? 'Verifying' : 'Publishing'}
           </span>
+          {entry.generation_error && <span className="block mt-0.5 break-words">{entry.generation_error}</span>}
         </p>
       )}
       {recheckNote && <p className="text-xs text-gray-500 mt-1 break-words">{recheckNote}</p>}
       <InlineError>{retryError}</InlineError>
       <InlineError>{regenerateError}</InlineError>
+      {regenerateNotice && (
+        <Alert tone={regenerateNotice.tone} className="mt-2" onDismiss={onDismissRegenerateNotice}>
+          {regenerateNotice.text}
+        </Alert>
+      )}
       <InlineError>{deleteError}</InlineError>
 
       {(liveSince || lastEdited) && (
@@ -761,6 +859,8 @@ export default function PseoAgentRun() {
   const [recheckNotes, setRecheckNotes] = useState({});
   const [regeneratingId, setRegeneratingId] = useState(null);
   const [regenerateErrors, setRegenerateErrors] = useState({});
+  // SCRUM-150: a confirmation once Regenerate finishes, per page.
+  const [regenerateNotices, setRegenerateNotices] = useState({});
   const [deletingId, setDeletingId] = useState(null);
   const [deleteErrors, setDeleteErrors] = useState({});
   const [resuming, setResuming] = useState(false);
@@ -886,8 +986,15 @@ export default function PseoAgentRun() {
       delete next[entry.id];
       return next;
     });
+    setRegenerateNotices((prev) => {
+      const next = { ...prev };
+      delete next[entry.id];
+      return next;
+    });
     try {
-      await regeneratePseoEntry(projectId, entry.id, feedback);
+      const result = await regeneratePseoEntry(projectId, entry.id, feedback);
+      const notice = regenerateNotice(result);
+      if (notice) setRegenerateNotices((prev) => ({ ...prev, [entry.id]: notice }));
     } catch (err) {
       setRegenerateErrors((prev) => ({ ...prev, [entry.id]: err.message }));
     } finally {
@@ -1018,6 +1125,8 @@ export default function PseoAgentRun() {
   // regenerating anything already done.
   const stoppedEarly = !running && runEntryCount > 0 && doneCount < runEntryCount;
   const stoppedByUserCount = entries.filter((e) => e.generation_status === 'stopped').length;
+  // Same reading of the pages as the dashboard card (SCRUM-161).
+  const badge = projectBadge({ entries: entries.filter((e) => !DRIP_STATUSES.has(e.generation_status)), running, scheduledCount });
   const websiteAnalyzed = entries.length > 0 || Boolean(data.plan);
 
   const sourceStageState = targetStageState(sourceTarget);
@@ -1081,9 +1190,7 @@ export default function PseoAgentRun() {
                 <h1 className="text-xl font-bold text-gray-900 tracking-tight pt-1.5 truncate">{project.companyName}</h1>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <Badge tone={running ? 'running' : isComplete ? 'live' : 'neutral'}>
-                  {running ? 'Running' : isComplete ? 'Complete' : scheduledCount > 0 ? 'Scheduled' : 'Idle'}
-                </Badge>
+                <Badge tone={badge.tone}>{badge.label}</Badge>
                 {running && (
                   <Button variant="danger" size="sm" loading={stoppingRun} onClick={() => handleStop(null)}>
                     <Square className="w-3.5 h-3.5" /> Stop
@@ -1100,6 +1207,7 @@ export default function PseoAgentRun() {
                   <GitBranch className="w-3.5 h-3.5" />
                   Publishing via: <span className="font-medium text-gray-700 capitalize">{sourceTarget.method}</span>
                   {describeTarget(sourceTarget) && <span className="text-gray-400 font-mono">— {describeTarget(sourceTarget)}</span>}
+                  <TargetHealth target={sourceTarget} />
                 </div>
               )}
               {deploymentTarget && (
@@ -1107,6 +1215,7 @@ export default function PseoAgentRun() {
                   <Server className="w-3.5 h-3.5" />
                   Deployment: <span className="font-medium text-gray-700 capitalize">{deploymentTarget.method}</span>
                   {describeTarget(deploymentTarget) && <span className="text-gray-400 font-mono">— {describeTarget(deploymentTarget)}</span>}
+                  <TargetHealth target={deploymentTarget} />
                 </div>
               )}
             </div>
@@ -1171,6 +1280,14 @@ export default function PseoAgentRun() {
                     onRegenerate={(feedback) => handleRegenerate(entry, feedback)}
                     regenerating={regeneratingId === entry.id}
                     regenerateError={regenerateErrors[entry.id]}
+                    regenerateNotice={regenerateNotices[entry.id]}
+                    onDismissRegenerateNotice={() =>
+                      setRegenerateNotices((prev) => {
+                        const next = { ...prev };
+                        delete next[entry.id];
+                        return next;
+                      })
+                    }
                     onDelete={() => handleDelete(entry)}
                     deleting={deletingId === entry.id}
                     deleteError={deleteErrors[entry.id]}
@@ -1185,7 +1302,9 @@ export default function PseoAgentRun() {
 
           {isComplete && (
             <Card className="text-center">
-              <p className="text-sm font-medium text-gray-900 mb-1">Publishing complete</p>
+              <p className="text-sm font-medium text-gray-900 mb-1">
+                {badge.label === 'Complete' ? 'Publishing complete' : 'Publishing finished: some pages are not live yet'}
+              </p>
               <p className="text-sm text-gray-500">
                 {entries.length} requested · {liveCount} live · {committedCount} committed
                 {failedCount ? ` · ${failedCount} failed` : ''}

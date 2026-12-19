@@ -193,6 +193,11 @@ export async function parseKeywordFile({ buffer, filename }) {
   } catch (err) {
     throw new Error(`Could not read this file: ${err.message}`);
   }
+  // SCRUM-164: a blank file (e.g. an empty Excel workbook, which still has
+  // bytes) is refused as empty, not passed on or reported as "no keywords".
+  if (!raw.some((c) => String(c?.keyword || '').trim())) {
+    throw new Error('The file is empty. Add one keyword per line (or per row in the first column) and upload it again.');
+  }
 
   const warnings = [];
   const candidates = [];

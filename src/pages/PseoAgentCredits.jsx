@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Coins } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Coins, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
 import { fetchCredits, fetchCreditHistory } from '../api.js';
 import { formatExactTimestamp } from '../lib/formatTimestamp.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
@@ -9,6 +9,7 @@ import Skeleton from '../components/ui/Skeleton.jsx';
 import Alert from '../components/ui/Alert.jsx';
 import PageHeader from '../components/ui/PageHeader.jsx';
 import { Table, Th, Td, Tr } from '../components/ui/Table.jsx';
+import { sortHistory, filterHistory, pageOf, nextSort } from '../lib/creditHistory.js';
 import CreditAdminSections from '../components/pseo-agent/CreditAdminSections.jsx';
 import ShellAdminSection from '../components/pseo-agent/ShellAdminSection.jsx';
 
@@ -29,6 +30,25 @@ function activity(row) {
   return row.reason || '—';
 }
 
+// A column header that sorts the history when clicked (SCRUM-157).
+function SortTh({ label, sortKey, sort, onSort, align }) {
+  const active = sort.key === sortKey;
+  const ArrowIcon = !active ? ArrowUpDown : sort.dir === 'asc' ? ArrowUp : ArrowDown;
+  return (
+    <Th align={align}>
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className={`inline-flex items-center gap-1 uppercase tracking-wide hover:text-gray-900 ${active ? 'text-gray-900' : ''}`}
+        aria-label={`Sort by ${label}`}
+      >
+        {label}
+        <ArrowIcon className={`w-3 h-3 ${active ? '' : 'opacity-40'}`} />
+      </button>
+    </Th>
+  );
+}
+
 export default function PseoAgentCredits() {
   const [account, setAccount] = useState(null);
   const [history, setHistory] = useState([]);
@@ -36,6 +56,17 @@ export default function PseoAgentCredits() {
   const [loading, setLoading] = useState(true);
 
   const [reloadKey, setReloadKey] = useState(0);
+  const [sort, setSort] = useState({ key: 'at', dir: 'desc' });
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [page, setPage] = useState(1);
+  const shown = useMemo(
+    () => pageOf(sortHistory(filterHistory(history, typeFilter), { ...sort, activityOf: activity }), page),
+    [history, typeFilter, sort, page]
+  );
+  const onSort = (key) => {
+    setSort((current) => nextSort(current, key));
+    setPage(1);
+  };
   useEffect(() => {
     let cancelled = false;
     Promise.all([fetchCredits(), fetchCreditHistory()])
@@ -81,21 +112,46 @@ export default function PseoAgentCredits() {
                 </Card>
 
                 <Card padding="none">
+                  {history.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4">
+                      <label className="flex items-center gap-2 text-xs text-gray-500">
+                        Show
+                        <select
+                          value={typeFilter}
+                          onChange={(e) => {
+                            setTypeFilter(e.target.value);
+                            setPage(1);
+                          }}
+                          className="rounded-lg border-gray-300 text-xs py-1"
+                        >
+                          <option value="all">All types</option>
+                          {Object.entries(TYPE).map(([value, t]) => (
+                            <option key={value} value={value}>
+                              {t.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <p className="text-xs text-gray-400">Click a column heading to sort.</p>
+                    </div>
+                  )}
                   {history.length === 0 ? (
                     <p className="text-sm text-gray-500 p-6">No credit activity yet.</p>
+                  ) : shown.rows.length === 0 ? (
+                    <p className="text-sm text-gray-500 p-6">No records of this type.</p>
                   ) : (
                     <Table>
                       <thead>
                         <tr>
-                          <Th>Date</Th>
-                          <Th>Activity</Th>
-                          <Th>Type</Th>
-                          <Th align="right">Credits</Th>
+                          <SortTh label="Date" sortKey="at" sort={sort} onSort={onSort} />
+                          <SortTh label="Activity" sortKey="activity" sort={sort} onSort={onSort} />
+                          <SortTh label="Type" sortKey="type" sort={sort} onSort={onSort} />
+                          <SortTh label="Credits" sortKey="credits" sort={sort} onSort={onSort} align="right" />
                           <Th align="right">Balance</Th>
                         </tr>
                       </thead>
                       <tbody>
-                        {history.map((row, i) => {
+                        {shown.rows.map((row, i) => {
                           const t = TYPE[row.type] || TYPE.used;
                           return (
                             <Tr key={`${row.at}-${i}`}>
@@ -118,6 +174,19 @@ export default function PseoAgentCredits() {
                         })}
                       </tbody>
                     </Table>
+                  )}
+                  {shown.pages > 1 && (
+                    <div className="flex items-center justify-end gap-3 px-4 py-3 text-xs text-gray-500">
+                      <button type="button" className="font-medium text-accent disabled:opacity-40" disabled={shown.page <= 1} onClick={() => setPage(shown.page - 1)}>
+                        Previous
+                      </button>
+                      <span>
+                        Page {shown.page} of {shown.pages}
+                      </span>
+                      <button type="button" className="font-medium text-accent disabled:opacity-40" disabled={shown.page >= shown.pages} onClick={() => setPage(shown.page + 1)}>
+                        Next
+                      </button>
+                    </div>
                   )}
                 </Card>
                 {account.isCreditAdmin && <CreditAdminSections onChange={() => setReloadKey((k) => k + 1)} />}

@@ -132,3 +132,19 @@ test('planSetupKeywords: empty box — AI planning from the site, inputAnalysis 
   assert.equal(calls.plan[0][0].scraped_text, 'site text');
   assert.equal(calls.plan[0][4], 5);
 });
+
+// SCRUM-147: SEO keywords edited on a launched page.
+test('edited SEO keywords are trimmed, de-duplicated and copied to the blueprint', async () => {
+  const { normalizeEditedKeywords, syncBlueprintKeywords } = await import('./pseoRoutes.js');
+  const content = { sections: [], faq: [], meta: { title: 't', primaryKeyword: '  cnc  machining ', secondaryKeywords: ['CNC machining', ' laser cutting ', '', 'laser cutting'] } };
+  const out = normalizeEditedKeywords(content);
+  assert.equal(out.meta.primaryKeyword, 'cnc machining');
+  assert.deepEqual(out.meta.secondaryKeywords, ['laser cutting']);
+  const bp = syncBlueprintKeywords({ pageType: 'guide', primaryKeyword: 'old', secondaryKeywords: ['x'] }, out.meta);
+  assert.equal(bp.primaryKeyword, 'cnc machining');
+  assert.deepEqual(bp.secondaryKeywords, ['laser cutting']);
+  assert.equal(bp.pageType, 'guide');
+  // content without keyword fields is left exactly as it was
+  const plain = { sections: [], faq: [], meta: { title: 't' } };
+  assert.equal(normalizeEditedKeywords(plain), plain);
+});

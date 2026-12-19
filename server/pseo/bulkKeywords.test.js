@@ -69,7 +69,18 @@ test('XLSX: reads the first sheet, shared and inline strings', async () => {
 test('unsupported and empty files give a clear error', async () => {
   await assert.rejects(parseKeywordFile({ buffer: Buffer.from('x'), filename: 'k.xls' }), /save it as \.xlsx/);
   await assert.rejects(parseKeywordFile({ buffer: Buffer.from('x'), filename: 'k.pdf' }), /aren't supported/);
-  await assert.rejects(parseKeywordFile({ buffer: Buffer.from('keyword\n'), filename: 'k.csv' }), /No keywords found/);
+  await assert.rejects(parseKeywordFile({ buffer: Buffer.from('keyword\n'), filename: 'k.csv' }), /The file is empty/); // header row only
+});
+
+test('SCRUM-155/164: JSON is refused; a blank Excel workbook is refused as empty', async () => {
+  await assert.rejects(parseKeywordFile({ buffer: Buffer.from('{"k":1}'), filename: 'k.json' }), /"\.json" files aren't supported/);
+  const zip = new JSZip();
+  zip.file('xl/workbook.xml', '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>');
+  zip.file('xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>');
+  zip.file('xl/worksheets/sheet1.xml', '<worksheet><sheetData/></worksheet>');
+  const blank = await zip.generateAsync({ type: 'nodebuffer' });
+  await assert.rejects(parseKeywordFile({ buffer: blank, filename: 'blank.xlsx' }), /The file is empty/);
+  await assert.rejects(parseKeywordFile({ buffer: Buffer.from('\n\n , \n'), filename: 'blank.csv' }), /The file is empty/);
 });
 
 test('dedupe removes only exact duplicates (and same-address ones); filler-word / word-order near-duplicates are kept and flagged', () => {
