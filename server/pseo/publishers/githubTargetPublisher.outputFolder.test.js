@@ -156,14 +156,31 @@ test('resolvePseoOutputFolder: an invalid stored folder throws instead of fallin
   assert.throws(() => resolvePseoOutputFolder({ pseoOutputFolder: '../escape' }), /invalid pseoOutputFolder/);
 });
 
-test('verifyGithubTarget: an invalid folder fails before any network call', async (t) => {
-  const fetchMock = t.mock.method(globalThis, 'fetch', async () => {
-    throw new Error('network must not be called');
-  });
+// SCRUM-146: GitHub credentials are checked first, so a bad token is never
+// reported as a folder problem; the folder is only checked once GitHub says OK.
+function repoResponse(status, body = {}) {
+  return async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+test('verifyGithubTarget: an invalid token reports a GitHub error even when the folder is invalid', async (t) => {
+  t.mock.method(globalThis, 'fetch', repoResponse(401, { message: 'Bad credentials' }));
+  const r = await verifyGithubTarget({ owner: 'o', repo: 'r', token: 'bad', pseoOutputFolder: 'govinda@motm.tech' });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /GitHub rejected this token/);
+  assert.doesNotMatch(r.error, /output folder/i);
+});
+
+test('verifyGithubTarget: valid credentials + invalid folder still reports the folder', async (t) => {
+  t.mock.method(globalThis, 'fetch', repoResponse(200, { permissions: { push: true }, default_branch: 'main', full_name: 'o/r' }));
   const r = await verifyGithubTarget({ owner: 'o', repo: 'r', token: 't', pseoOutputFolder: '../x' });
   assert.equal(r.ok, false);
   assert.match(r.error, /PSEO output folder/);
-  assert.equal(fetchMock.mock.callCount(), 0);
+});
+
+test('validatePseoOutputFolder: an autofilled email gets a plain explanation', () => {
+  const r = validatePseoOutputFolder('govinda@motm.tech');
+  assert.equal(r.ok, false);
+  assert.match(r.error, /looks like an email address/);
 });
 
 // ---- explicit-folder publish ----

@@ -61,6 +61,7 @@ export function validatePseoOutputFolder(raw) {
   for (const segment of segments) {
     if (segment === '.' || segment === '..') return { ok: false, error: 'PSEO output folder may not contain "." or ".." path segments' };
     if (segment.toLowerCase().startsWith('.git')) return { ok: false, error: `PSEO output folder may not use "${segment}" — .git/.github are reserved` };
+    if (segment.includes('@')) return { ok: false, error: `PSEO output folder "${trimmed}" looks like an email address, probably filled in by your browser. Clear the PSEO Output Folder field (it is optional) and try again` };
     if (!SEGMENT_RE.test(segment)) return { ok: false, error: `PSEO output folder segment "${segment}" may only contain letters, numbers, ".", "_" and "-"` };
     if (segment.endsWith('.') || segment.toLowerCase().endsWith('.lock')) return { ok: false, error: `PSEO output folder segment "${segment}" is not a valid folder name` };
   }
@@ -110,9 +111,12 @@ function targetHeaders(token) {
 export async function verifyGithubTarget({ owner, repo, token, pseoOutputFolder }) {
   if (!owner || !repo) return { ok: false, error: 'Repository owner and name are required' };
   if (!token) return { ok: false, error: 'A GitHub personal access token is required' };
-  const folderCheck = validatePseoOutputFolder(pseoOutputFolder);
-  if (!folderCheck.ok) return { ok: false, error: folderCheck.error };
 
+  // SCRUM-146: the GitHub credentials are checked BEFORE the optional output
+  // folder, so a bad token or repo always reports as a GitHub problem. The
+  // folder field sits right above the token's password field, which is where
+  // browsers drop a saved login email; checking it first used to bury
+  // "invalid token" under an unrelated folder error.
   let res;
   try {
     res = await githubFetch(`${GITHUB_API}/repos/${owner}/${repo}`, { headers: targetHeaders(token) });
@@ -128,6 +132,9 @@ export async function verifyGithubTarget({ owner, repo, token, pseoOutputFolder 
   if (!data?.permissions?.push) {
     return { ok: false, error: 'This token does not have write (push) access to this repository — a "Contents: Read and write" permission is required' };
   }
+
+  const folderCheck = validatePseoOutputFolder(pseoOutputFolder);
+  if (!folderCheck.ok) return { ok: false, error: folderCheck.error };
 
   return { ok: true, defaultBranch: data.default_branch || 'main', fullName: data.full_name, private: Boolean(data.private) };
 }

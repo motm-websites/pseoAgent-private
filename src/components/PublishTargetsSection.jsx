@@ -293,6 +293,8 @@ export default function PublishTargetsSection({ projectId }) {
                 <Field
                   label="PSEO Output Folder (Optional)"
                   placeholder="pseo-pages"
+                  name="pseo-output-folder"
+                  autoComplete="off"
                   value={sourceForm.pseoOutputFolder}
                   onChange={(e) => setSourceForm((f) => ({ ...f, pseoOutputFolder: e.target.value }))}
                   disabled={sourceConnecting}
@@ -301,7 +303,7 @@ export default function PublishTargetsSection({ projectId }) {
                 <Field
                   label="Personal access token"
                   type="password"
-                  autoComplete="off"
+                  autoComplete="new-password"
                   placeholder="ghp_…"
                   value={sourceForm.token}
                   onChange={(e) => setSourceForm((f) => ({ ...f, token: e.target.value }))}

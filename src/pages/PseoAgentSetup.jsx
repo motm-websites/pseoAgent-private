@@ -416,6 +416,8 @@ export default function PseoAgentSetup() {
                         <Field
                           label="PSEO Output Folder (Optional)"
                           placeholder="pseo-pages"
+                          name="pseo-output-folder"
+                          autoComplete="off"
                           value={pseoOutputFolder}
                           onChange={(e) => setPseoOutputFolder(e.target.value)}
                           disabled={submitting}
@@ -427,7 +429,7 @@ export default function PseoAgentSetup() {
                         <Field
                           label="GitHub personal access token"
                           type="password"
-                          autoComplete="off"
+                          autoComplete="new-password"
                           placeholder="ghp_…"
                           value={githubToken}
                           onChange={(e) => {
