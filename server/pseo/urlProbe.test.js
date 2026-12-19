@@ -453,3 +453,38 @@ test('runUrlCheck: a brand-new connection whose folder is not served is saved po
   assert.equal(saved.urlPattern, 'https://newsite.example/pseo-pages/{slug}.html');
   assert.equal(out.urlPattern, 'https://newsite.example/pseo-pages/{slug}.html');
 });
+
+// SCRUM-159/160: a website address nobody can reach (e.g. ".agency" left off)
+// is reported as that, never as "Site is not serving this folder".
+test('site address unreachable: status "unreachable", not "not serving", and the folder is left alone', async () => {
+  const { listFolder, readFile } = repo({ 'pseo-pages/a.html': page('Page A') });
+  const fetchImpl = async () => {
+    throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } });
+  };
+  const project = { ...PROJECT, source_url: 'https://testify-solutions.forgegrowth' };
+  const r = await checkTargetUrls({
+    target: TARGET(),
+    project,
+    deps: { headers: {}, listFolder, readFile, fetchImpl, checkReachable: async () => ({ ok: false, reason: 'not-found', error: "We couldn't find a website at testify-solutions.forgegrowth." }) },
+  });
+  assert.equal(r.status, 'unreachable');
+  assert.equal(r.site, 'https://testify-solutions.forgegrowth');
+  assert.match(r.detail, /couldn't find a website/);
+  assert.equal(isUnservedStaticFile(r, 'pseo-pages/x.html'), false);
+});
+
+test('every URL fails on the network but the site answers: still judged as a folder problem', async () => {
+  const { listFolder, readFile } = repo({ 'pseo-pages/a.html': page('Page A') });
+  const fetchImpl = async () => {
+    throw new TypeError('fetch failed');
+  };
+  const r = await checkTargetUrls({ target: TARGET(), project: PROJECT, deps: { headers: {}, listFolder, readFile, fetchImpl, checkReachable: async () => ({ ok: true }) } });
+  assert.equal(r.status, 'not-serving');
+  assert.equal(r.site, SITE);
+});
+
+test('not-serving page message names the site that was checked', () => {
+  const f = notServingFields({ config: { owner: 'o', repo: 'client-x', urlCheck: { folder: 'pseo-pages', site: 'https://growthstack.biz' } } }, null);
+  assert.match(f.generation_error, /not served by the site at https:\/\/growthstack\.biz/);
+  assert.match(f.generation_error, /website address is wrong/);
+});

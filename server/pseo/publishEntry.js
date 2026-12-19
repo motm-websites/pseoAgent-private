@@ -551,11 +551,18 @@ export function decidePublishVerificationOutcome({ verify, expectedUrl, publishR
   return { live: false, fields: { generation_status: 'committed', generation_error: errMsg, ...recheckFields(expectedUrl, nowIso) } };
 }
 
+// Never checked, or the last check couldn't reach the site / errored: check
+// (again) before publishing, so a fixed address is picked up on its own.
+export function needsUrlCheck(urlCheck) {
+  return !urlCheck || urlCheck.status === 'unreachable' || urlCheck.status === 'error';
+}
+
 // A page committed to a connection whose folder the site doesn't serve.
 export function notServingFields(target, expectedUrl, now = new Date()) {
   const check = target.config?.urlCheck || {};
   const served = (check.suggestions || []).map((s) => `${s.folder}/`).join(', ');
-  const detail = `${check.folder || 'this folder'}/ in ${target.config?.owner}/${target.config?.repo} is not served by the site${served ? `; folders it does serve: ${served}` : ''}`;
+  const site = check.site ? ` at ${check.site}` : '';
+  const detail = `${check.folder || 'this folder'}/ in ${target.config?.owner}/${target.config?.repo} is not served by the site${site}${served ? `; folders it does serve: ${served}` : ''}${check.site ? `. If ${check.site} is not the site built from this repository, the project's website address is wrong` : ''}`;
   return { generation_status: 'committed', generation_error: `Not deployed: ${NOT_SERVING_MESSAGE} (${detail})`, ...recheckFields(expectedUrl, now.toISOString()) };
 }
 
@@ -886,7 +893,7 @@ export async function publishViaConnectedTargets({ project, entry, content, blue
   // A GitHub connection whose page URL was never checked (urlProbe.js): check
   // it now against the pages already in its folder (never a probe commit
   // here), so this publish and its live check use the URL that really works.
-  if (project.source_url && !deploymentTarget && sourceTarget?.method === 'github' && !sourceTarget.config?.urlCheck) {
+  if (project.source_url && !deploymentTarget && sourceTarget?.method === 'github' && needsUrlCheck(sourceTarget.config?.urlCheck)) {
     const checked = await (deps.runUrlCheck || runUrlCheck)({ target: sourceTarget, project, allowProbe: false });
     if (checked?.config) {
       sourceTarget = { ...sourceTarget, config: checked.config };

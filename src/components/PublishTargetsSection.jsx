@@ -64,11 +64,17 @@ function UrlCheck({ target, checking, onCheck }) {
         <div className="text-danger">
           <p className="font-medium">{check.message}</p>
           <p className="text-gray-600 mt-0.5 break-words">
-            {check.folder}/ is not served at any of: {(check.tried || []).map((t) => t.url).slice(0, 4).join(', ')}
+            {check.folder}/ is not served{check.site ? ` by ${check.site}` : ''} at any of: {(check.tried || []).map((t) => t.url).slice(0, 4).join(', ')}
           </p>
           {check.suggestions?.length > 0 && (
             <p className="text-gray-600 mt-0.5 break-words">Folders this site does serve: {check.suggestions.map((sug) => `${sug.folder}/ (${sug.pattern})`).join(', ')}</p>
           )}
+        </div>
+      )}
+      {check?.status === 'unreachable' && (
+        <div className="text-danger">
+          <p className="font-medium">{check.message}</p>
+          {check.detail && <p className="text-gray-600 mt-0.5 break-words">{check.detail}</p>}
         </div>
       )}
       {check?.status === 'error' && <p className="text-amber-700">{check.message}</p>}

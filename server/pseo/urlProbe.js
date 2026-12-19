@@ -8,6 +8,7 @@ import { updateEntryFields, recheckEntryLive } from './liveRecheck.js';
 import { resolveSourceDeployPath, publishPlan } from './deployPath.js';
 import { fetchTree } from './readSite.js';
 import { detectNextjsLayout, getNextjsPagePaths } from './nextjsComponentGenerator.js';
+import { checkWebsiteReachable } from './websiteReachability.js';
 
 // Which public URL serves the pages a GitHub connection commits?
 //
@@ -22,6 +23,11 @@ import { detectNextjsLayout, getNextjsPagePaths } from './nextjsComponentGenerat
 
 const LOG = '[pseo:url-check]';
 export const NOT_SERVING_MESSAGE = 'Site is not serving this folder — ask a developer';
+// SCRUM-159/160: the project's website address itself can't be reached (a
+// typo such as "https://client.forgegrowth" with ".agency" left off). Every
+// candidate URL then fails with "fetch failed", which used to be reported as
+// "Site is not serving this folder" and sent people to the wrong problem.
+export const UNREACHABLE_MESSAGE = "The project's website address can't be reached — fix the address, then check again";
 export const PROBE_FILE = 'pseo-url-check';
 // A probe page appears after the site's own rebuild: wait at least as long as
 // the live check does (PSEO_LIVE_CHECK_TIMEOUT_MS, raised for slow sites).
@@ -255,9 +261,18 @@ export async function checkTargetUrls({ target, project, allowProbe = true, deps
     console.log(`${LOG} ${owner}/${repo} ${folder}/ is served at ${found.pattern}`);
     return { ...base, status: 'ok', urlPattern: found.pattern, testedFiles: tested, tried: found.tried.slice(-6), ...probeCleanup };
   }
+  // No candidate URL got any HTTP answer at all: before calling the folder
+  // "not served", make sure the site itself can be reached.
+  if (found.tried.length && found.tried.every((t) => t.status == null)) {
+    const reach = await (deps.checkReachable || checkWebsiteReachable)(project.source_url);
+    if (!reach.ok) {
+      console.warn(`${LOG} ${owner}/${repo}: ${origin} can't be reached (${reach.reason}) — folder not judged`);
+      return { ...base, status: 'unreachable', site: origin, message: UNREACHABLE_MESSAGE, detail: reach.error, testedFiles: tested, tried: found.tried.slice(0, 12), ...probeCleanup };
+    }
+  }
   const suggestions = await servedFolders({ ctx, origin, deps: d, fetchImpl, exclude: folder }).catch(() => []);
   console.warn(`${LOG} ${owner}/${repo} ${folder}/ is not served at any of ${found.tried.length} URL(s)${suggestions.length ? `; served folders: ${suggestions.map((s) => s.folder).join(', ')}` : ''}`);
-  return { ...base, status: 'not-serving', message: NOT_SERVING_MESSAGE, testedFiles: tested, tried: found.tried.slice(0, 12), suggestions, ...probeCleanup };
+  return { ...base, status: 'not-serving', site: origin, message: NOT_SERVING_MESSAGE, testedFiles: tested, tried: found.tried.slice(0, 12), suggestions, ...probeCleanup };
 }
 
 // ---- run for a saved connection ----

@@ -199,6 +199,22 @@ async function renderAndCheckContent({ url, expectedMarkers, timeoutMs = 20000 }
 // passes the safety checks above, or `timeoutMs` elapses. Every attempt is
 // logged with entryId/url/attempt/status/elapsed (CLAUDE.md §16 item 8).
 // Never throws.
+// SCRUM-159: "network error: fetch failed" alone says nothing. When the
+// host can't even be found or connected to, say so plainly: the page isn't
+// missing, the website address can't be reached.
+const HOST_NOT_FOUND = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ENODATA', 'EAI_NONAME']);
+const HOST_UNREACHABLE = new Set(['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'DEPTH_ZERO_SELF_SIGNED_CERT']);
+export function networkErrorReason(err, url) {
+  const code = err?.cause?.code || err?.code || '';
+  let host = '';
+  try {
+    host = new URL(url).host;
+  } catch {}
+  if (HOST_NOT_FOUND.has(code)) return `network error: ${host || 'the site'} does not exist (${code}) — check the project's website address`;
+  if (HOST_UNREACHABLE.has(code)) return `network error: could not connect to ${host || 'the site'} (${code}) — the site may be down or the website address wrong`;
+  return `network error: ${err?.message || 'unknown'}${code ? ` (${code})` : ''}`;
+}
+
 export async function verifyPageLive({
   url,
   entryId,
@@ -309,7 +325,7 @@ export async function verifyPageLive({
       }
     } catch (err) {
       status = null;
-      reason = `network error: ${err.message}`;
+      reason = networkErrorReason(err, url);
     }
 
     const elapsed = Date.now() - start;
