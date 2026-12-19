@@ -11,8 +11,20 @@ export function hasNonLatinScript(text) {
 // Words (letters plus combining marks, so Devanagari vowel signs stay attached)
 // that contain any non-Latin letter.
 const WORD_RE = /[\p{L}\p{M}]+/gu;
+// Greek letters used as science/maths symbols in English text: Q = UAΔT,
+// ΔP, μm, λ, η, ρ, σ. A word whose only non-Latin letters are at most
+// MAX_GREEK_SYMBOLS Greek letters is a symbol, not Greek prose, so it passes.
+// A real Greek word ("Ελληνικά") still fails.
+const GREEK_LETTER_RE = /\p{Script=Greek}/gu;
+const MAX_GREEK_SYMBOLS = 3;
+function isGreekSymbolWord(word) {
+  const nonLatin = [...word].filter((ch) => hasNonLatinScript(ch));
+  const greek = word.match(GREEK_LETTER_RE) || [];
+  return nonLatin.length > 0 && nonLatin.length === greek.length && greek.length <= MAX_GREEK_SYMBOLS;
+}
+
 function nonLatinWords(text) {
-  return (String(text || '').match(WORD_RE) || []).filter((w) => hasNonLatinScript(w));
+  return (String(text || '').match(WORD_RE) || []).filter((w) => hasNonLatinScript(w) && !isGreekSymbolWord(w));
 }
 
 // Non-Latin words in `text` that do NOT appear exactly in `allowedText`

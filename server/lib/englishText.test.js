@@ -42,3 +42,12 @@ test('toInternationalNumbers: leaves everything else untouched', () => {
   assert.equal(formatInternational(999_999), '999,999');
   assert.equal(formatInternational(1_500_000), '1.5 million');
 });
+
+test('Greek letters used as science symbols are English text (Q = UAΔT, ΔP, μm, η)', () => {
+  for (const t of ['<p>Use Q = UAΔT to size the jacket.</p>', '<p>A ΔT of 20 °C and ΔP across the coil</p>', '<p>Filters down to 5 μm with η above 0.9 and ρ of 1,050 kg/m³.</p>']) {
+    assert.equal(htmlHasNonLatinScript(t), false, t);
+  }
+  // real Greek words, and other scripts, still fail
+  assert.equal(htmlHasNonLatinScript('<p>Ελληνικά κείμενο</p>'), true);
+  assert.equal(htmlHasNonLatinScript('<p>ΔT and रिएक्टर</p>'), true);
+});
