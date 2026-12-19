@@ -188,6 +188,18 @@ function describeTarget(target) {
 //   - lpb_pseo_publish_targets.status === 'verified' -> 'done'
 //   - lpb_pseo_publish_targets.status === 'failed' -> 'failed'
 //   - anything else (a row exists but isn't resolved yet) -> 'active'
+// SCRUM-156: a connection that failed its check (or was never checked) is
+// shown as such, never as if it were set up and in use. Only verified
+// connections are ever published through.
+function TargetHealth({ target }) {
+  if (!target || target.status === 'verified') return null;
+  return (
+    <span className={`font-medium ${target.status === 'failed' ? 'text-danger' : 'text-warning'}`}>
+      · {target.status === 'failed' ? 'not working (connection failed), not used' : 'not verified yet, not used'}. Fix it in Manage Connections.
+    </span>
+  );
+}
+
 function targetStageState(target) {
   if (!target) return 'pending';
   if (target.status === 'verified') return 'done';
@@ -1132,6 +1144,7 @@ export default function PseoAgentRun() {
                   <GitBranch className="w-3.5 h-3.5" />
                   Publishing via: <span className="font-medium text-gray-700 capitalize">{sourceTarget.method}</span>
                   {describeTarget(sourceTarget) && <span className="text-gray-400 font-mono">— {describeTarget(sourceTarget)}</span>}
+                  <TargetHealth target={sourceTarget} />
                 </div>
               )}
               {deploymentTarget && (
@@ -1139,6 +1152,7 @@ export default function PseoAgentRun() {
                   <Server className="w-3.5 h-3.5" />
                   Deployment: <span className="font-medium text-gray-700 capitalize">{deploymentTarget.method}</span>
                   {describeTarget(deploymentTarget) && <span className="text-gray-400 font-mono">— {describeTarget(deploymentTarget)}</span>}
+                  <TargetHealth target={deploymentTarget} />
                 </div>
               )}
             </div>
