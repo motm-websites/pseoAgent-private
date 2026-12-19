@@ -566,6 +566,17 @@ export function notServingFields(target, expectedUrl, now = new Date()) {
   return { generation_status: 'committed', generation_error: `Not deployed: ${NOT_SERVING_MESSAGE} (${detail})`, ...recheckFields(expectedUrl, now.toISOString()) };
 }
 
+// A page whose publish was stopped right after its commit (SCRUM-161).
+export function stoppedAfterCommitFields(expectedUrl, now = new Date()) {
+  return {
+    generation_status: 'stopped',
+    stopped_by_user: true,
+    stopped_at_stage: 'publishing',
+    generation_error: 'Stopped after the page was saved to GitHub: the live site was not updated. Click Re-publish to finish.',
+    ...recheckFields(expectedUrl, now.toISOString()),
+  };
+}
+
 // Saved on a published-but-not-live page so liveRecheck.js can check it again.
 function recheckFields(expectedUrl, nowIso) {
   return { expected_url: expectedUrl || null, publish_attempted_at: nowIso };
@@ -665,6 +676,18 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
   if (Object.keys(stamp).length) {
     const { error: stampError } = await updateEntryFields(entry.id, stamp, { logTag });
     if (stampError) console.warn(`${logTag} saving publish_target_id/site_shell_hash failed (harmless):`, stampError);
+  }
+
+  // SCRUM-161: Stop clicked while the commit was in flight. The commit can't
+  // be taken back, but nothing after it (site rebuild, live check) runs, and
+  // the page reads "Stopped" with a note, not a half-finished publish.
+  if (shouldStop()) {
+    const expectedUrl = resolveExpectedLiveUrl({ publishResult, targetMethod: target.method, sourceUrl: project?.source_url || null });
+    const fields = stoppedAfterCommitFields(expectedUrl);
+    const { error: updateError } = await updateEntryFields(entry.id, fields, { logTag });
+    if (updateError) console.error(`${logTag} saving the stopped-after-commit result failed:`, updateError);
+    console.log(`${logTag} stopped by user right after the commit — no rebuild or live check — entryId=${entry.id}`);
+    return { ...publishResult, committed: true, live: false, stopped: true, liveUrl: null, expectedUrl, verify: null };
   }
 
   // The connection's URL check (urlProbe.js) found the site doesn't serve its

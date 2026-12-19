@@ -48,7 +48,16 @@ import {
 import { startResumeRun, isAutoRunActive } from './autoRunner.js';
 import { beginEntryPublish, endEntryPublish } from './entryLocks.js';
 import { enqueuePublish, publishQueuePositions } from './publishQueue.js';
-import { requestStop } from './runCancellation.js';
+import { requestStop, clearStopRequest } from './runCancellation.js';
+
+// A Stop click is remembered per project until something clears it. Batch
+// runs clear it when they start; a page the user publishes, re-publishes or
+// regenerates by hand is a new request too, so a Stop left over from earlier
+// must not halt it (SCRUM-161). Never while a batch run is active: that run's
+// Stop still has to land.
+function clearStaleStop(projectId) {
+  if (!isAutoRunActive(projectId)) clearStopRequest(projectId);
+}
 import { recheckEntryLive, RECHECK_COLUMNS } from './liveRecheck.js';
 import { runUrlCheck, checkAllConnections } from './urlProbe.js';
 import { planRerender } from './targetChoice.js';
@@ -1174,6 +1183,7 @@ router.post('/publish', async (req, res) => {
   if (!owned.project) return res.status(404).json({ error: 'project not found' });
   if (!owned.entryIds.includes(entryId)) return res.status(404).json({ error: 'entry not found' });
 
+  clearStaleStop(projectId);
   try {
     const outcome = await enqueuePublish({ projectId, entryId, userId: req.user.id, regenerate });
     res.status(202).json(queueAnswer(entryId, outcome));
@@ -1197,6 +1207,7 @@ router.post('/publish-batch', async (req, res) => {
   const owned = await loadOwnedProjectAndEntryIds(req, projectId, entryIds);
   if (!owned.project) return res.status(404).json({ error: 'project not found' });
 
+  clearStaleStop(projectId);
   const results = [];
   for (const entryId of entryIds) {
     if (!owned.entryIds.includes(entryId)) {
@@ -1389,6 +1400,7 @@ router.post('/regenerate', async (req, res) => {
       .single();
     if (entryError || !entry) return res.status(404).json({ error: 'entry not found' });
 
+    clearStaleStop(project.id);
     try {
       console.log(`[pseo:regenerate] entryId=${entry.id} keyword="${entry.keyword}" hasFeedback=${Boolean(feedback && feedback.trim())}`);
       const result = await publishEntry({

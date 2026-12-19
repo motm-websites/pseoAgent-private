@@ -161,3 +161,13 @@ test('stoppedByUser is checked before the definitive check — a result somehow 
 
   assert.equal(decision.fields.generation_status, 'stopped');
 });
+
+test('SCRUM-161: a publish stopped right after its commit reads "stopped" with a note, ready to re-publish', async () => {
+  const { stoppedAfterCommitFields } = await import('./publishEntry.js');
+  const f = stoppedAfterCommitFields('https://site.example/a', new Date('2026-12-19T00:00:00Z'));
+  assert.equal(f.generation_status, 'stopped');
+  assert.equal(f.stopped_at_stage, 'publishing');
+  assert.equal(f.stopped_by_user, true);
+  assert.match(f.generation_error, /saved to GitHub.*Re-publish/);
+  assert.equal(f.expected_url, 'https://site.example/a');
+});

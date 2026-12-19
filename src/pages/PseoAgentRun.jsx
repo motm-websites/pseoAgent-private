@@ -557,6 +557,7 @@ function EntryRow({
           <span className="font-medium text-gray-700">
             {entry.stopped_at_stage === 'generating' ? 'Generating' : entry.stopped_at_stage === 'verifying' ? 'Verifying' : 'Publishing'}
           </span>
+          {entry.generation_error && <span className="block mt-0.5 break-words">{entry.generation_error}</span>}
         </p>
       )}
       {recheckNote && <p className="text-xs text-gray-500 mt-1 break-words">{recheckNote}</p>}
