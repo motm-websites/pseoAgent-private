@@ -517,6 +517,11 @@ function EntryRow({
         </p>
       )}
 
+      {/* A live page can still carry a non-blocking warning from its publish
+          (e.g. WordPress showing no meta description, SCRUM-162). */}
+      {entry.generation_status === 'live' && entry.generation_error && (
+        <p className="text-xs text-amber-600 mt-2 break-words">{entry.generation_error}</p>
+      )}
       {entry.generation_status === 'failed' && entry.generation_error && (
         <p className="text-xs text-danger mt-2 break-words">{entry.generation_error}</p>
       )}
