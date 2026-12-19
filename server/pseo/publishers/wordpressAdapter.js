@@ -211,7 +211,12 @@ function buildRankMathMeta(content) {
     meta.rank_math_description = content.meta.description;
   }
   if (typeof content?.meta?.primaryKeyword === 'string' && content.meta.primaryKeyword.trim()) {
-    meta.rank_math_focus_keyword = content.meta.primaryKeyword;
+    // Rank Math takes several focus keywords, comma-separated, the first
+    // being the main one: the page's other keywords follow it (SCRUM-147).
+    const others = (Array.isArray(content.meta.secondaryKeywords) ? content.meta.secondaryKeywords : [])
+      .map((k) => String(k || '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    meta.rank_math_focus_keyword = [content.meta.primaryKeyword.trim(), ...others].join(',');
   }
   return meta;
 }

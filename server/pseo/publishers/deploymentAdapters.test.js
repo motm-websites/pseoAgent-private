@@ -1240,3 +1240,10 @@ test('wordpress: Rank Math saved but the live page shows a different description
   const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
   assert.match(result.warning, /not showing on the live page yet.*meta description is "\(none\)"/);
 });
+
+test('SCRUM-147: Rank Math gets the focus keyword followed by the other keywords', async () => {
+  const { fetchImpl, state } = fakeWordpress();
+  const meta = { ...RM_META, secondaryKeywords: ['water softener for factories', 'industrial RO, plant'] };
+  await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta }, fetchImpl });
+  assert.equal(state.rankMathCalls[0].body.meta.rank_math_focus_keyword, `${RM_META.primaryKeyword},water softener for factories,industrial RO plant`);
+});

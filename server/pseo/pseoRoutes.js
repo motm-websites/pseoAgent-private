@@ -1510,6 +1510,12 @@ function validateContentShape(content) {
   if (content.meta !== undefined && (typeof content.meta !== 'object' || content.meta === null)) {
     return 'meta must be an object';
   }
+  if (content.meta?.primaryKeyword !== undefined && content.meta.primaryKeyword !== null && typeof content.meta.primaryKeyword !== 'string') {
+    return 'meta.primaryKeyword must be a string';
+  }
+  if (content.meta?.secondaryKeywords !== undefined && (!Array.isArray(content.meta.secondaryKeywords) || content.meta.secondaryKeywords.some((k) => typeof k !== 'string'))) {
+    return 'meta.secondaryKeywords must be a list of strings';
+  }
   if (content.answerFirst !== undefined && content.answerFirst !== null && typeof content.answerFirst !== 'string') {
     return 'answerFirst must be a string';
   }
@@ -1533,6 +1539,33 @@ function validateContentShape(content) {
   return null;
 }
 
+// SCRUM-147: edited SEO keywords, trimmed, blanks and repeats removed.
+export function normalizeEditedKeywords(content) {
+  const meta = content?.meta;
+  if (!meta || (meta.primaryKeyword === undefined && meta.secondaryKeywords === undefined)) return content;
+  const clean = (k) => String(k || '').trim().replace(/\s+/g, ' ');
+  const primary = clean(meta.primaryKeyword);
+  const seen = new Set(primary ? [primary.toLowerCase()] : []);
+  const secondary = [];
+  for (const k of Array.isArray(meta.secondaryKeywords) ? meta.secondaryKeywords : []) {
+    const c = clean(k);
+    if (c && !seen.has(c.toLowerCase())) {
+      seen.add(c.toLowerCase());
+      secondary.push(c);
+    }
+  }
+  return { ...content, meta: { ...meta, primaryKeyword: primary || null, secondaryKeywords: secondary } };
+}
+
+export function syncBlueprintKeywords(blueprint, meta) {
+  if (!blueprint || !meta) return blueprint;
+  return {
+    ...blueprint,
+    ...(meta.primaryKeyword ? { primaryKeyword: meta.primaryKeyword } : {}),
+    ...(Array.isArray(meta.secondaryKeywords) ? { secondaryKeywords: meta.secondaryKeywords } : {}),
+  };
+}
+
 // PATCH /api/pseo/entry-content/:entryId — body { content }. Saves an edited
 // generated_content object back onto the entry — a plain "save draft," never
 // auto-publishes (that's a separate, explicit "Publish changes" action in
@@ -1544,7 +1577,7 @@ router.patch('/entry-content/:entryId', async (req, res) => {
 
   const { data: entry, error: entryError } = await supabase
     .from('lpb_pseo_entries')
-    .select('id')
+    .select('id, page_blueprint')
     .eq('id', entryId)
     .eq('user_id', req.user.id)
     .single();
@@ -1557,9 +1590,16 @@ router.patch('/entry-content/:entryId', async (req, res) => {
     return res.status(400).json({ error: `Invalid content: ${shapeError}` });
   }
 
+  const cleaned = normalizeEditedKeywords(content);
   const { data, error } = await supabase
     .from('lpb_pseo_entries')
-    .update({ generated_content: content, last_edited_at: new Date().toISOString() })
+    .update({
+      generated_content: cleaned,
+      // SCRUM-147: section rewrites read the keywords from the blueprint, so
+      // keywords edited here are kept there too.
+      ...(entry.page_blueprint ? { page_blueprint: syncBlueprintKeywords(entry.page_blueprint, cleaned.meta) } : {}),
+      last_edited_at: new Date().toISOString(),
+    })
     .eq('id', entryId)
     .select('generated_content')
     .single();

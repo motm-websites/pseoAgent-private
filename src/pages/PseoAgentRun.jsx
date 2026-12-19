@@ -343,6 +343,21 @@ function EditModal({ entryId, keyword, onClose, onSavedContent }) {
     });
   }
 
+  // SCRUM-147: the page's SEO keywords (focus + other), editable after launch.
+  const [newKeyword, setNewKeyword] = useState('');
+  function setKeywords(primary, secondary) {
+    setSaved(false);
+    setContent((prev) => ({ ...prev, meta: { ...prev.meta, primaryKeyword: primary, secondaryKeywords: secondary } }));
+  }
+  function addKeyword() {
+    const kw = newKeyword.trim().replace(/\s+/g, ' ');
+    if (!kw) return;
+    const others = content.meta?.secondaryKeywords || [];
+    const all = [content.meta?.primaryKeyword || '', ...others].map((k) => String(k).toLowerCase());
+    if (!all.includes(kw.toLowerCase())) setKeywords(content.meta?.primaryKeyword || '', [...others, kw]);
+    setNewKeyword('');
+  }
+
   function updateSection(index, value) {
     setSaved(false);
     setContent((prev) => {
@@ -411,6 +426,54 @@ function EditModal({ entryId, keyword, onClose, onSavedContent }) {
         {content && (
           <>
             <Field label="Meta title" value={content.meta?.title || ''} onChange={(e) => updateField('metaTitle', e.target.value)} />
+            <div className="rounded-xl border border-gray-200 p-3.5 space-y-2.5">
+              <p className="text-sm font-medium text-gray-700">SEO keywords</p>
+              <Field
+                label="Focus keyword"
+                value={content.meta?.primaryKeyword || ''}
+                onChange={(e) => setKeywords(e.target.value, content.meta?.secondaryKeywords || [])}
+                helperText="The main search phrase this page targets. The page address stays the same."
+              />
+              <div>
+                <span className="block text-sm font-medium text-gray-700 mb-1.5">Other keywords</span>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {(content.meta?.secondaryKeywords || []).length === 0 && <span className="text-xs text-gray-400">None yet.</span>}
+                  {(content.meta?.secondaryKeywords || []).map((kw, i) => (
+                    <span key={`${kw}-${i}`} className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2.5 py-1 text-xs text-gray-700">
+                      {kw}
+                      <button
+                        type="button"
+                        aria-label={`Remove ${kw}`}
+                        className="text-gray-400 hover:text-danger"
+                        onClick={() => setKeywords(content.meta?.primaryKeyword || '', (content.meta?.secondaryKeywords || []).filter((_, j) => j !== i))}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    value={newKeyword}
+                    onChange={(e) => setNewKeyword(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addKeyword();
+                      }
+                    }}
+                    placeholder="Add a keyword"
+                    className="flex-1 rounded-lg border-gray-300 text-sm shadow-sm focus:border-accent focus:ring-accent"
+                  />
+                  <Button size="sm" variant="secondary" onClick={addKeyword} disabled={!newKeyword.trim()}>
+                    Add
+                  </Button>
+                </div>
+                <span className="block text-xs text-gray-400 mt-1.5 leading-relaxed">
+                  Saved with the page and used when you rewrite a section. Re-publish to update the live page's SEO settings.
+                </span>
+              </div>
+            </div>
             <Field
               as="textarea"
               rows={2}
