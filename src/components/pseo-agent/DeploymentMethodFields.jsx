@@ -117,10 +117,10 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
       {method === 'vercel' && (
         <div className="space-y-2">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <Field label="Project ID" placeholder="prj_xxx" value={forms.vercel.projectId} onChange={set('vercel', 'projectId')} disabled={disabled} />
-            <Field label="Team ID (optional)" placeholder="team_xxx" value={forms.vercel.teamId} onChange={set('vercel', 'teamId')} disabled={disabled} />
+            <Field noAutofill label="Project ID" placeholder="prj_xxx" value={forms.vercel.projectId} onChange={set('vercel', 'projectId')} disabled={disabled} />
+            <Field noAutofill label="Team ID (optional)" placeholder="team_xxx" value={forms.vercel.teamId} onChange={set('vercel', 'teamId')} disabled={disabled} />
           </div>
-          <Field
+          <Field noAutofill
             label="Deploy Hook URL (optional)"
             placeholder="https://api.vercel.com/v1/hooks/…"
             value={forms.vercel.deployHookUrl}
@@ -128,7 +128,7 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
             disabled={disabled}
             helperText="Only used as a fallback when no GitHub source is connected."
           />
-          <Field
+          <Field noAutofill
             label="Page URL template (optional)"
             placeholder="https://mysite.com/insights/{slug}"
             value={forms.vercel.pageUrlTemplate}
@@ -138,8 +138,7 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
           />
           <Field
             label="Vercel API token"
-            type="password"
-            autoComplete="off"
+            secret
             value={forms.vercel.token}
             onChange={set('vercel', 'token')}
             disabled={disabled}
@@ -150,11 +149,11 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
       {method === 'vps' && (
         <div className="space-y-2">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <Field label="SSH host" placeholder="1.2.3.4 or myhost.com" value={forms.vps.sshHost} onChange={set('vps', 'sshHost')} disabled={disabled} />
-            <Field label="SSH port" placeholder="22" value={forms.vps.sshPort} onChange={set('vps', 'sshPort')} disabled={disabled} />
+            <Field noAutofill label="SSH host" placeholder="1.2.3.4 or myhost.com" value={forms.vps.sshHost} onChange={set('vps', 'sshHost')} disabled={disabled} />
+            <Field noAutofill label="SSH port" placeholder="22" value={forms.vps.sshPort} onChange={set('vps', 'sshPort')} disabled={disabled} />
           </div>
-          <Field label="SSH username" placeholder="deploy" value={forms.vps.sshUsername} onChange={set('vps', 'sshUsername')} disabled={disabled} />
-          <Field
+          <Field label="SSH username" placeholder="deploy" noAutofill value={forms.vps.sshUsername} onChange={set('vps', 'sshUsername')} disabled={disabled} />
+          <Field noAutofill
             label="Remote path"
             placeholder="/var/www/pseo-pages"
             value={forms.vps.remotePath}
@@ -162,7 +161,7 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
             disabled={disabled}
             helperText="The server-side FILESYSTEM directory pages are uploaded to via SFTP — not a URL. Set the public URL separately below."
           />
-          <Field
+          <Field noAutofill
             label="Host key fingerprint"
             placeholder="SHA256:…"
             value={forms.vps.hostKeyFingerprint}
@@ -170,7 +169,7 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
             disabled={disabled}
             helperText="Get this with: ssh-keyscan <host> | ssh-keygen -lf -"
           />
-          <Field
+          <Field noAutofill
             label="Page URL template"
             placeholder="https://mysite.com/{filename}"
             value={forms.vps.pageUrlTemplate}
@@ -183,7 +182,7 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
             as="textarea"
             rows={4}
             className="font-mono text-xs"
-            autoComplete="off"
+            noAutofill
             placeholder="-----BEGIN OPENSSH PRIVATE KEY-----…"
             value={forms.vps.token}
             onChange={set('vps', 'token')}
@@ -196,10 +195,10 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
       {method === 's3' && (
         <div className="space-y-2">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <Field label="Bucket name" placeholder="www.example.com" value={forms.s3.bucket} onChange={set('s3', 'bucket')} disabled={disabled} />
-            <Field label="Region" placeholder="us-east-1" value={forms.s3.region} onChange={set('s3', 'region')} disabled={disabled} />
+            <Field noAutofill label="Bucket name" placeholder="www.example.com" value={forms.s3.bucket} onChange={set('s3', 'bucket')} disabled={disabled} />
+            <Field noAutofill label="Region" placeholder="us-east-1" value={forms.s3.region} onChange={set('s3', 'region')} disabled={disabled} />
           </div>
-          <Field
+          <Field noAutofill
             label="Folder in the bucket (optional)"
             placeholder="insights"
             value={forms.s3.prefix}
@@ -218,7 +217,7 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
             <option value="html">my-page.html</option>
             <option value="index">my-page/index.html</option>
           </Field>
-          <Field
+          <Field noAutofill
             label="Page URL template"
             placeholder="https://example.com/insights/{slug}.html"
             value={forms.s3.pageUrlTemplate}
@@ -226,11 +225,10 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
             disabled={disabled}
             helperText="Required. The public address a page is served at, with {slug} for the page name. Used to confirm every page is really live."
           />
-          <Field label="Access key ID" placeholder="AKIA…" autoComplete="off" value={forms.s3.accessKeyId} onChange={set('s3', 'accessKeyId')} disabled={disabled} />
+          <Field label="Access key ID" placeholder="AKIA…" noAutofill value={forms.s3.accessKeyId} onChange={set('s3', 'accessKeyId')} disabled={disabled} />
           <Field
             label="Secret access key"
-            type="password"
-            autoComplete="off"
+            secret
             value={forms.s3.token}
             onChange={set('s3', 'token')}
             disabled={disabled}
@@ -241,12 +239,11 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
 
       {method === 'wordpress' && (
         <div className="space-y-2">
-          <Field label="Site URL" placeholder="https://myshop.com" value={forms.wordpress.siteUrl} onChange={set('wordpress', 'siteUrl')} disabled={disabled} />
-          <Field label="Username" value={forms.wordpress.username} onChange={set('wordpress', 'username')} disabled={disabled} />
+          <Field noAutofill label="Site URL" placeholder="https://myshop.com" value={forms.wordpress.siteUrl} onChange={set('wordpress', 'siteUrl')} disabled={disabled} />
+          <Field label="Username" noAutofill value={forms.wordpress.username} onChange={set('wordpress', 'username')} disabled={disabled} />
           <Field
             label="Application password"
-            type="password"
-            autoComplete="off"
+            secret
             value={forms.wordpress.token}
             onChange={set('wordpress', 'token')}
             disabled={disabled}
