@@ -14,6 +14,7 @@ export const DEPLOYMENT_METHODS = [
   { value: 'vercel', label: 'Vercel' },
   { value: 'vps', label: 'VPS' },
   { value: 'wordpress', label: 'WordPress' },
+  { value: 's3', label: 'AWS S3' },
 ];
 
 export const EMPTY_DEPLOYMENT_FORMS = {
@@ -24,6 +25,8 @@ export const EMPTY_DEPLOYMENT_FORMS = {
   // URL; the authenticated account as the post author). See
   // server/pseo/publishers/wordpressAdapter.js for exactly how each is used.
   wordpress: { siteUrl: '', username: '', pageUrlTemplate: '', authorId: '', token: '' },
+  // server/pseo/publishers/s3Adapter.js — token is the IAM secret access key.
+  s3: { bucket: '', region: '', accessKeyId: '', prefix: '', keyStyle: 'html', pageUrlTemplate: '', token: '' },
 };
 
 // Turns one method's form values into the { config, token } shape
@@ -58,6 +61,20 @@ export function buildDeploymentConfigAndToken(method, forms) {
       token: f.token.trim(),
     };
   }
+  if (method === 's3') {
+    const f = forms.s3;
+    return {
+      config: {
+        bucket: f.bucket.trim(),
+        region: f.region.trim(),
+        accessKeyId: f.accessKeyId.trim(),
+        ...(f.prefix.trim() ? { prefix: f.prefix.trim().replace(/^\/+|\/+$/g, '') } : {}),
+        keyStyle: f.keyStyle === 'index' ? 'index' : 'html',
+        pageUrlTemplate: f.pageUrlTemplate.trim(),
+      },
+      token: f.token.trim(),
+    };
+  }
   const f = forms.wordpress;
   return { config: { siteUrl: f.siteUrl.trim(), username: f.username.trim() }, token: f.token.trim() };
 }
@@ -82,6 +99,10 @@ export function isDeploymentFormComplete(method, forms) {
   if (method === 'wordpress') {
     const f = forms.wordpress;
     return Boolean(f.siteUrl.trim() && f.username.trim() && f.token.trim());
+  }
+  if (method === 's3') {
+    const f = forms.s3;
+    return Boolean(f.bucket.trim() && f.region.trim() && f.accessKeyId.trim() && f.pageUrlTemplate.trim() && f.token.trim());
   }
   return false;
 }
@@ -168,6 +189,52 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
             onChange={set('vps', 'token')}
             disabled={disabled}
             helperText="Use a dedicated, passphrase-less deploy key — never your personal key."
+          />
+        </div>
+      )}
+
+      {method === 's3' && (
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <Field label="Bucket name" placeholder="www.example.com" value={forms.s3.bucket} onChange={set('s3', 'bucket')} disabled={disabled} />
+            <Field label="Region" placeholder="us-east-1" value={forms.s3.region} onChange={set('s3', 'region')} disabled={disabled} />
+          </div>
+          <Field
+            label="Folder in the bucket (optional)"
+            placeholder="insights"
+            value={forms.s3.prefix}
+            onChange={set('s3', 'prefix')}
+            disabled={disabled}
+            helperText="New pages go in this folder. Leave empty for the bucket root. Existing files are never overwritten."
+          />
+          <Field
+            label="File style"
+            as="select"
+            value={forms.s3.keyStyle}
+            onChange={set('s3', 'keyStyle')}
+            disabled={disabled}
+            helperText='Match how the site serves pages: "my-page.html", or "my-page/index.html" for URLs ending in "/my-page/".'
+          >
+            <option value="html">my-page.html</option>
+            <option value="index">my-page/index.html</option>
+          </Field>
+          <Field
+            label="Page URL template"
+            placeholder="https://example.com/insights/{slug}.html"
+            value={forms.s3.pageUrlTemplate}
+            onChange={set('s3', 'pageUrlTemplate')}
+            disabled={disabled}
+            helperText="Required. The public address a page is served at, with {slug} for the page name. Used to confirm every page is really live."
+          />
+          <Field label="Access key ID" placeholder="AKIA…" autoComplete="off" value={forms.s3.accessKeyId} onChange={set('s3', 'accessKeyId')} disabled={disabled} />
+          <Field
+            label="Secret access key"
+            type="password"
+            autoComplete="off"
+            value={forms.s3.token}
+            onChange={set('s3', 'token')}
+            disabled={disabled}
+            helperText="Use an IAM user limited to this bucket: s3:ListBucket, s3:GetObject, s3:PutObject (s3:DeleteObject to remove pages)."
           />
         </div>
       )}

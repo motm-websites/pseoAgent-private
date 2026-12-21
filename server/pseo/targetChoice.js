@@ -40,6 +40,11 @@ function producedBy(target, entry) {
     const re = target.config?.pageUrlTemplate ? templateRe(target.config.pageUrlTemplate) : null;
     return Boolean(re && urls.some((u) => re.test(u)));
   }
+  if (target.method === 's3') {
+    if (target.config?.bucket && pagePath.startsWith(`s3://${target.config.bucket}/`)) return true;
+    const re = target.config?.pageUrlTemplate ? templateRe(target.config.pageUrlTemplate) : null;
+    return Boolean(re && urls.some((u) => re.test(u)));
+  }
   if (target.method === 'github') {
     let output = DEFAULT_STATIC_OUTPUT;
     try {

@@ -45,6 +45,7 @@ function targetSummary(target) {
   if (target.method === 'vercel') return `Vercel — ${c.projectName || c.projectId}`;
   if (target.method === 'vps') return c.sshHost ? `VPS (SFTP) — ${c.sshHost}` : `VPS (webhook) — ${c.host || 'configured'}`;
   if (target.method === 'wordpress') return `WordPress — ${c.siteUrl}`;
+  if (target.method === 's3') return `AWS S3 — ${c.bucket}${c.prefix ? `/${c.prefix}` : ''}`;
   return target.method;
 }
 
