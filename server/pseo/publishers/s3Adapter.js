@@ -9,6 +9,7 @@ import {
   DeleteObjectCommand,
   GetBucketVersioningCommand,
 } from '@aws-sdk/client-s3';
+import { CloudFrontClient, GetDistributionCommand, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront';
 import { decryptCredential } from '../../lib/credentialsCrypto.js';
 import { slugifyForFile, renderStaticHtmlPage } from '../staticPageRenderer.js';
 import { shellCssFiles } from '../siteShell.js';
@@ -34,7 +35,16 @@ import { runExclusiveForProject } from '../../lib/githubSync.js';
 //   - Live verification stays centralized in liveCheck.js: this adapter only
 //     reports the page's public URL (from pageUrlTemplate).
 //
-// config: { bucket, region, accessKeyId, prefix?, pageUrlTemplate, keyStyle? }
+// CloudFront (optional, config.cloudfrontDistributionId): checked on
+// connect (GetDistribution), and the page's paths are invalidated after
+// every upload and delete so visitors and the live check see the new copy.
+// When the distribution reads the bucket through the S3 REST endpoint (not
+// the S3 website endpoint), CloudFront cannot turn "/slug/" into
+// "slug/index.html" or "/slug" into "slug.html" — so we also write a copy at
+// the exact key the URL asks for.
+//
+// config: { bucket, region, accessKeyId, prefix?, pageUrlTemplate, keyStyle?,
+//           cloudfrontDistributionId?, cloudfront? (saved by verify) }
 //   prefix      folder inside the bucket, e.g. "insights" (optional)
 //   keyStyle    'html'  -> <prefix>/<slug>.html        (default)
 //               'index' -> <prefix>/<slug>/index.html  (for /slug/ URLs)
@@ -53,6 +63,75 @@ export function defaultS3ClientFactory(config, secretAccessKey) {
     credentials: { accessKeyId: config.accessKeyId, secretAccessKey },
     maxAttempts: 4,
   });
+}
+
+export function defaultCloudFrontClientFactory(config, secretAccessKey) {
+  return new CloudFrontClient({ region: 'us-east-1', credentials: { accessKeyId: config.accessKeyId, secretAccessKey }, maxAttempts: 4 });
+}
+
+// What the distribution in front of the bucket does. originType: 'website'
+// (S3 website endpoint, resolves index.html) or 'rest' (plain S3, does not).
+export function describeDistribution(distribution, bucket) {
+  const cfg = distribution?.DistributionConfig || {};
+  const origins = cfg.Origins?.Items || [];
+  const origin = origins.find((o) => String(o.DomainName || '').toLowerCase().startsWith(`${bucket.toLowerCase()}.s3`)) || null;
+  const domain = String(origin?.DomainName || '').toLowerCase();
+  return {
+    domainName: distribution?.DomainName || null,
+    aliases: cfg.Aliases?.Items || [],
+    originFound: Boolean(origin),
+    originType: domain.includes('.s3-website') ? 'website' : 'rest',
+    originPath: String(origin?.OriginPath || '').replace(/^\/+|\/+$/g, ''),
+    defaultRootObject: cfg.DefaultRootObject || null,
+  };
+}
+
+// The S3 key CloudFront fetches for a public URL (REST origin: the path
+// as-is, under the origin path).
+export function urlKeyFor(pageUrl, originPath = '') {
+  let pathname;
+  try {
+    pathname = decodeURIComponent(new URL(pageUrl).pathname);
+  } catch {
+    return null;
+  }
+  const rel = pathname.replace(/^\/+/, '');
+  if (!rel) return null;
+  return originPath ? `${originPath}/${rel}` : rel;
+}
+
+// URL paths to clear from the CloudFront cache for one page.
+export function invalidationPaths(pageUrl) {
+  let pathname;
+  try {
+    pathname = new URL(pageUrl).pathname;
+  } catch {
+    return [];
+  }
+  const paths = new Set([pathname]);
+  if (pathname.endsWith('/')) {
+    paths.add(pathname.replace(/\/+$/, '') || '/');
+    paths.add(`${pathname}index.html`);
+  } else if (!/\.[a-z0-9]+$/i.test(pathname)) {
+    paths.add(`${pathname}/`);
+    paths.add(`${pathname}.html`);
+  }
+  return [...paths];
+}
+
+async function invalidate(cf, distributionId, paths) {
+  if (!cf || !distributionId || !paths.length) return { ok: true, skipped: true };
+  try {
+    const res = await cf.send(
+      new CreateInvalidationCommand({
+        DistributionId: distributionId,
+        InvalidationBatch: { CallerReference: `quickseo-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`, Paths: { Quantity: paths.length, Items: paths } },
+      })
+    );
+    return { ok: true, id: res?.Invalidation?.Id || null };
+  } catch (err) {
+    return { ok: false, error: describeAwsError(err) };
+  }
 }
 
 // "insights/", "/insights", " blog/posts " -> "insights", "blog/posts". Empty
@@ -92,6 +171,7 @@ export function validateS3Config(config = {}) {
     return `Page URL template ("${template}") is not a valid URL.`;
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'Page URL template must start with https://';
+  if (config.cloudfrontDistributionId && !/^[A-Z0-9]{8,20}$/.test(config.cloudfrontDistributionId)) return 'CloudFront distribution ID looks wrong (it is like "E1ABCDEF2GHIJK").';
   return null;
 }
 
@@ -179,7 +259,7 @@ export async function safePut(client, { bucket, key, body, contentType, cacheCon
   );
 }
 
-export async function verifyS3Target({ config = {}, token, clientFactory = defaultS3ClientFactory }) {
+export async function verifyS3Target({ config = {}, token, clientFactory = defaultS3ClientFactory, cfClientFactory = defaultCloudFrontClientFactory }) {
   const problem = validateS3Config(config);
   if (problem) return { ok: false, error: problem };
   if (!token) return { ok: false, error: 'The AWS secret access key is required' };
@@ -218,16 +298,51 @@ export async function verifyS3Target({ config = {}, token, clientFactory = defau
   } catch {
     // s3:GetBucketVersioning is optional; we only report it.
   }
+  // CloudFront: confirm we can see the distribution, that it serves this
+  // bucket, and how it reads it (saved as config.cloudfront).
+  let cloudfront = null;
+  let cloudfrontNote = '';
+  if (config.cloudfrontDistributionId) {
+    let dist;
+    try {
+      dist = (await cfClientFactory(config, token).send(new GetDistributionCommand({ Id: config.cloudfrontDistributionId })))?.Distribution;
+    } catch (err) {
+      return { ok: false, error: `Cannot read CloudFront distribution ${config.cloudfrontDistributionId} (cloudfront:GetDistribution is needed): ${describeAwsError(err)}` };
+    }
+    cloudfront = describeDistribution(dist, config.bucket);
+    if (!cloudfront.originFound) {
+      return { ok: false, error: `CloudFront distribution ${config.cloudfrontDistributionId} does not serve bucket "${config.bucket}". Check the distribution ID.` };
+    }
+    const host = new URL(config.pageUrlTemplate.split('{slug}').join('x')).hostname.toLowerCase();
+    const servesHost = [cloudfront.domainName, ...cloudfront.aliases].filter(Boolean).some((h) => h.toLowerCase() === host);
+    if (!servesHost) {
+      return { ok: false, error: `The page URL host "${host}" is not one of this distribution's domains (${[cloudfront.domainName, ...cloudfront.aliases].join(', ')}). Use the site's real address in the page URL template.` };
+    }
+    if (prefix && cloudfront.originPath && !`${prefix}/`.startsWith(`${cloudfront.originPath}/`)) {
+      return { ok: false, error: `CloudFront reads the bucket from the folder "/${cloudfront.originPath}", but pages would go to "${prefix}/". Put the pages folder inside "${cloudfront.originPath}/".` };
+    }
+    cloudfrontNote = `CloudFront ${config.cloudfrontDistributionId} found (${cloudfront.originType === 'website' ? 'S3 website origin' : 'S3 REST origin: we also write a copy at the exact URL path'}); its cache is cleared after each publish.`;
+  }
+
   const versioningNote =
     versioning === 'on' ? 'Versioning is on, so every upload can be rolled back.' : versioning === 'off' ? 'Versioning is OFF: ask the client to turn it on so any upload can be rolled back.' : '';
   return {
     ok: true,
     versioning,
-    detail: `Connected to s3://${config.bucket}${prefix ? `/${prefix}` : ''} (${config.region}). Read and write confirmed. ${versioningNote}`.trim(),
+    configPatch: { cloudfront },
+    detail: `Connected to s3://${config.bucket}${prefix ? `/${prefix}` : ''} (${config.region}). Read and write confirmed. ${cloudfrontNote} ${versioningNote}`.replace(/\s+/g, ' ').trim(),
   };
 }
 
-export async function deployToS3Target({ target, project, entry, content, siteProfile, clientFactory = defaultS3ClientFactory }) {
+// The extra key a REST-origin CloudFront needs for this page URL, or null.
+function aliasKeyFor(config, pageUrl, key) {
+  const cf = config.cloudfront;
+  if (!config.cloudfrontDistributionId || !cf || cf.originType !== 'rest') return null;
+  const urlKey = urlKeyFor(pageUrl, cf.originPath);
+  return urlKey && urlKey !== key ? urlKey : null;
+}
+
+export async function deployToS3Target({ target, project, entry, content, siteProfile, clientFactory = defaultS3ClientFactory, cfClientFactory = defaultCloudFrontClientFactory }) {
   const config = target.config || {};
   const fail = (message) => ({ success: false, provider: 's3', deploymentId: null, url: null, message });
 
@@ -268,7 +383,11 @@ export async function deployToS3Target({ target, project, entry, content, sitePr
       await safePut(client, { bucket: config.bucket, key: `${shellDir}/${f.name}`, body: f.content, contentType: 'text/css; charset=utf-8', cacheControl: 'public, max-age=31536000, immutable' });
     }
     await safePut(client, { bucket: config.bucket, key, body: html, contentType: 'text/html; charset=utf-8', cacheControl: 'public, max-age=300', entryId: entry?.id });
+    if (aliasKey) {
+      await safePut(client, { bucket: config.bucket, key: aliasKey, body: html, contentType: 'text/html; charset=utf-8', cacheControl: 'public, max-age=300', entryId: entry?.id });
+    }
   };
+  const aliasKey = aliasKeyFor(config, pageUrl, key);
 
   try {
     await runExclusiveForProject(`s3:${target.id}`, upload);
@@ -278,33 +397,51 @@ export async function deployToS3Target({ target, project, entry, content, sitePr
     return fail(`S3 upload failed: ${reason}`);
   }
 
-  console.log(`${LOG} uploaded — s3://${config.bucket}/${key} url=${pageUrl}`);
+  console.log(`${LOG} uploaded — s3://${config.bucket}/${key}${aliasKey ? ` (+ ${aliasKey})` : ''} url=${pageUrl}`);
+
+  // Clear the CloudFront cache for this page (a new page may have a cached
+  // 403/404; a re-published page has the old copy cached).
+  let cacheNote = '';
+  if (config.cloudfrontDistributionId) {
+    const inv = await invalidate(cfClientFactory(config, token), config.cloudfrontDistributionId, invalidationPaths(pageUrl));
+    cacheNote = inv.ok ? ` CloudFront cache cleared (${inv.id || 'requested'}).` : ` Warning: CloudFront cache could not be cleared (${inv.error}); the old copy may show for a few minutes.`;
+    if (!inv.ok) console.warn(`${LOG} CloudFront invalidation failed — ${inv.error}`);
+  }
+
   return {
     success: true,
     provider: 's3',
     deploymentId: null,
     url: pageUrl,
     filePath: `s3://${config.bucket}/${key}`,
-    message: `Uploaded ${key} to S3 bucket ${config.bucket}. Public URL: ${pageUrl}. Live status is confirmed separately by the live check.`,
+    message: `Uploaded ${key} to S3 bucket ${config.bucket}. Public URL: ${pageUrl}.${cacheNote} Live status is confirmed separately by the live check.`,
   };
 }
 
 // Removes a page this adapter uploaded. Only ever deletes an object tagged as
 // ours; a missing object counts as already removed.
-export async function deleteFromS3Target({ target, entry, clientFactory = defaultS3ClientFactory }) {
+export async function deleteFromS3Target({ target, entry, clientFactory = defaultS3ClientFactory, cfClientFactory = defaultCloudFrontClientFactory }) {
   const config = target.config || {};
   const problem = validateS3Config(config);
   if (problem) return { success: false, provider: 's3', message: problem };
   const token = decryptCredential(target.encrypted_credentials);
-  const key = s3KeyFor({ prefix: normalizePrefix(config.prefix), slug: slugifyForFile(entry?.keyword || 'page'), keyStyle: config.keyStyle });
+  const slug = slugifyForFile(entry?.keyword || 'page');
+  const key = s3KeyFor({ prefix: normalizePrefix(config.prefix), slug, keyStyle: config.keyStyle });
+  const pageUrl = resolveS3PublicUrl({ pageUrlTemplate: config.pageUrlTemplate, slug });
+  const aliasKey = aliasKeyFor(config, pageUrl, key);
   const client = clientFactory(config, token);
 
-  const remove = async () => {
-    const owner = await objectOwner(client, config.bucket, key);
+  const removeOne = async (k) => {
+    const owner = await objectOwner(client, config.bucket, k);
     if (owner === 'none') return 'gone';
     if (owner === 'theirs') return 'theirs';
-    await client.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }));
+    await client.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: k }));
     return 'deleted';
+  };
+  const remove = async () => {
+    const outcome = await removeOne(key);
+    if (aliasKey && outcome !== 'theirs') await removeOne(aliasKey);
+    return outcome;
   };
 
   let outcome;
@@ -315,6 +452,9 @@ export async function deleteFromS3Target({ target, entry, clientFactory = defaul
   }
   if (outcome === 'theirs') {
     return { success: false, provider: 's3', notControlled: true, message: `${key} was not created by QuickSEO, so it was left in place.` };
+  }
+  if (config.cloudfrontDistributionId && pageUrl) {
+    await invalidate(cfClientFactory(config, token), config.cloudfrontDistributionId, invalidationPaths(pageUrl));
   }
   return { success: true, provider: 's3', filePath: `s3://${config.bucket}/${key}`, message: outcome === 'gone' ? `${key} was already removed.` : `Removed ${key} from ${config.bucket}.` };
 }

@@ -11,6 +11,9 @@ import {
   resolveS3PublicUrl,
   validateS3Config,
   checkPageHtml,
+  describeDistribution,
+  urlKeyFor,
+  invalidationPaths,
 } from './s3Adapter.js';
 import { SUPPORTED_METHODS, DEPLOYMENT_METHODS, verifyTargetCredentials } from '../publishTargets.js';
 import { STANDARD_ADAPTERS, validateAdapterShape } from '../adapterContract.js';
@@ -189,4 +192,84 @@ test('wiring: s3 is a registered deployment method that uses the site shell', as
   assert.equal(isStaticPage({}, { deploymentTarget: t }), true);
   const bad = await verifyTargetCredentials({ method: 's3', config: { ...CONFIG, bucket: '' }, token: 'x' });
   assert.equal(bad.ok, false);
+});
+
+// ---- CloudFront ----
+
+function fakeCf({ originDomain = 'www.example.com.s3.us-east-1.amazonaws.com', originPath = '', aliases = ['www.example.com'], fail } = {}) {
+  const calls = [];
+  const client = {
+    async send(cmd) {
+      calls.push({ name: cmd.constructor.name, input: cmd.input });
+      if (fail) throw fail;
+      if (cmd.constructor.name === 'GetDistributionCommand') {
+        return {
+          Distribution: {
+            DomainName: 'd111.cloudfront.net',
+            DistributionConfig: { Aliases: { Items: aliases }, Origins: { Items: [{ DomainName: originDomain, OriginPath: originPath }] } },
+          },
+        };
+      }
+      return { Invalidation: { Id: 'I123' } };
+    },
+  };
+  return { client, calls, factory: () => client };
+}
+
+const CF_CONFIG = { ...CONFIG, cloudfrontDistributionId: 'E1ABCDEF2GHIJK' };
+
+test('cloudfront helpers', () => {
+  assert.equal(describeDistribution({ DistributionConfig: { Origins: { Items: [{ DomainName: 'www.example.com.s3-website-us-east-1.amazonaws.com' }] } } }, 'www.example.com').originType, 'website');
+  assert.equal(describeDistribution({ DistributionConfig: { Origins: { Items: [{ DomainName: 'www.example.com.s3.amazonaws.com', OriginPath: '/site' }] } } }, 'www.example.com').originPath, 'site');
+  assert.equal(urlKeyFor('https://a.com/insights/x/'), 'insights/x/');
+  assert.equal(urlKeyFor('https://a.com/insights/x', 'site'), 'site/insights/x');
+  assert.deepEqual(invalidationPaths('https://a.com/insights/x/').sort(), ['/insights/x', '/insights/x/', '/insights/x/index.html']);
+  assert.deepEqual(invalidationPaths('https://a.com/insights/x.html'), ['/insights/x.html']);
+});
+
+test('verify with CloudFront saves the origin type; wrong host or bucket is refused', async () => {
+  const ok = await verifyS3Target({ config: CF_CONFIG, token: 's', clientFactory: fakeS3().factory, cfClientFactory: fakeCf().factory });
+  assert.equal(ok.ok, true, ok.error);
+  assert.equal(ok.configPatch.cloudfront.originType, 'rest');
+  assert.match(ok.detail, /CloudFront/);
+
+  const otherHost = await verifyS3Target({ config: CF_CONFIG, token: 's', clientFactory: fakeS3().factory, cfClientFactory: fakeCf({ aliases: ['other.com'] }).factory });
+  assert.equal(otherHost.ok, false);
+  const otherBucket = await verifyS3Target({ config: CF_CONFIG, token: 's', clientFactory: fakeS3().factory, cfClientFactory: fakeCf({ originDomain: 'other.s3.amazonaws.com' }).factory });
+  assert.equal(otherBucket.ok, false);
+  const denied = Object.assign(new Error('AccessDenied'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } });
+  const noPerm = await verifyS3Target({ config: CF_CONFIG, token: 's', clientFactory: fakeS3().factory, cfClientFactory: fakeCf({ fail: denied }).factory });
+  assert.match(noPerm.error, /GetDistribution/);
+});
+
+test('publish with CloudFront clears the page paths from the cache', async () => {
+  const s3 = fakeS3();
+  const cf = fakeCf();
+  const config = { ...CF_CONFIG, cloudfront: { originType: 'website', originPath: '' } };
+  const res = await deployToS3Target({ target: target(config), project: {}, entry: ENTRY, content: CONTENT, clientFactory: s3.factory, cfClientFactory: cf.factory });
+  assert.equal(res.success, true, res.message);
+  const inv = cf.calls.find((c) => c.name === 'CreateInvalidationCommand');
+  assert.deepEqual(inv.input.InvalidationBatch.Paths.Items, ['/insights/best-crm-for-startups.html']);
+  assert.match(res.message, /cache cleared/);
+});
+
+test('REST origin + /slug/ URL: also writes the exact key CloudFront asks for', async () => {
+  const s3 = fakeS3();
+  const config = { ...CF_CONFIG, keyStyle: 'index', pageUrlTemplate: 'https://www.example.com/insights/{slug}/', cloudfront: { originType: 'rest', originPath: '' } };
+  const res = await deployToS3Target({ target: target(config), project: {}, entry: ENTRY, content: CONTENT, clientFactory: s3.factory, cfClientFactory: fakeCf().factory });
+  assert.equal(res.success, true, res.message);
+  assert.ok(s3.store.has('insights/best-crm-for-startups/index.html'));
+  assert.ok(s3.store.has('insights/best-crm-for-startups/'));
+  await deleteFromS3Target({ target: target(config), entry: ENTRY, clientFactory: s3.factory, cfClientFactory: fakeCf().factory });
+  assert.equal([...s3.store.keys()].filter((k) => k.includes('best-crm')).length, 0);
+});
+
+test('a failed cache clear does not fail the publish', async () => {
+  const config = { ...CF_CONFIG, cloudfront: { originType: 'website', originPath: '' } };
+  const s3 = fakeS3();
+  const cf = fakeCf();
+  cf.client.send = async () => { throw Object.assign(new Error('AccessDenied'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }); };
+  const res = await deployToS3Target({ target: target(config), project: {}, entry: ENTRY, content: CONTENT, clientFactory: s3.factory, cfClientFactory: cf.factory });
+  assert.equal(res.success, true);
+  assert.match(res.message, /could not be cleared/);
 });

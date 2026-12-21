@@ -201,6 +201,8 @@ export async function saveAndVerifyPublishTarget({ projectId, userId, method, co
     ...config,
     ...(verification.defaultBranch ? { branch: config.branch || verification.defaultBranch } : {}),
     ...(verification.projectName ? { projectName: config.projectName || verification.projectName } : {}),
+    // Facts a check found that publishing needs (e.g. S3's CloudFront origin type).
+    ...(verification.configPatch || {}),
   };
 
   const { data, error } = await supabase

@@ -26,7 +26,7 @@ export const EMPTY_DEPLOYMENT_FORMS = {
   // server/pseo/publishers/wordpressAdapter.js for exactly how each is used.
   wordpress: { siteUrl: '', username: '', pageUrlTemplate: '', authorId: '', token: '' },
   // server/pseo/publishers/s3Adapter.js — token is the IAM secret access key.
-  s3: { bucket: '', region: '', accessKeyId: '', prefix: '', keyStyle: 'html', pageUrlTemplate: '', token: '' },
+  s3: { bucket: '', region: '', accessKeyId: '', prefix: '', keyStyle: 'html', pageUrlTemplate: '', cloudfrontDistributionId: '', token: '' },
 };
 
 // Turns one method's form values into the { config, token } shape
@@ -71,6 +71,7 @@ export function buildDeploymentConfigAndToken(method, forms) {
         ...(f.prefix.trim() ? { prefix: f.prefix.trim().replace(/^\/+|\/+$/g, '') } : {}),
         keyStyle: f.keyStyle === 'index' ? 'index' : 'html',
         pageUrlTemplate: f.pageUrlTemplate.trim(),
+        ...(f.cloudfrontDistributionId.trim() ? { cloudfrontDistributionId: f.cloudfrontDistributionId.trim().toUpperCase() } : {}),
       },
       token: f.token.trim(),
     };
@@ -225,6 +226,15 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
             disabled={disabled}
             helperText="Required. The public address a page is served at, with {slug} for the page name. Used to confirm every page is really live."
           />
+          <Field
+            noAutofill
+            label="CloudFront distribution ID (if the site uses CloudFront)"
+            placeholder="E1ABCDEF2GHIJK"
+            value={forms.s3.cloudfrontDistributionId}
+            onChange={set('s3', 'cloudfrontDistributionId')}
+            disabled={disabled}
+            helperText="We clear CloudFront's cache for each page after publishing, so the new page shows straight away."
+          />
           <Field label="Access key ID" placeholder="AKIA…" noAutofill value={forms.s3.accessKeyId} onChange={set('s3', 'accessKeyId')} disabled={disabled} />
           <Field
             label="Secret access key"
@@ -232,7 +242,7 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
             value={forms.s3.token}
             onChange={set('s3', 'token')}
             disabled={disabled}
-            helperText="Use an IAM user limited to this bucket: s3:ListBucket, s3:GetObject, s3:PutObject (s3:DeleteObject to remove pages)."
+            helperText="Use an IAM user limited to this bucket: s3:ListBucket, s3:GetObject, s3:PutObject (s3:DeleteObject to remove pages). With CloudFront also: cloudfront:GetDistribution and cloudfront:CreateInvalidation."
           />
         </div>
       )}
