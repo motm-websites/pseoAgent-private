@@ -148,7 +148,7 @@ test('githubAdapter, vpsAdapter, wordpressAdapter each have a real cleanup funct
 });
 
 test('STANDARD_ADAPTERS is keyed by method, matching publishTargets.js\'s own METHOD_ADAPTERS convention', () => {
-  assert.deepEqual(Object.keys(STANDARD_ADAPTERS).sort(), ['github', 'vercel', 'vps', 'wordpress']);
+  assert.deepEqual(Object.keys(STANDARD_ADAPTERS).sort(), ['github', 's3', 'vercel', 'vps', 'wordpress']);
   assert.equal(STANDARD_ADAPTERS.github, githubAdapter);
 });
 

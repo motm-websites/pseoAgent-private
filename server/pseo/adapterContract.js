@@ -2,6 +2,7 @@ import { verifyGithubTarget, publishToGithubTarget, removePageFromGithubTarget }
 import { verifyVercelTarget, deployToVercelTarget } from './publishers/vercelAdapter.js';
 import { verifyVpsTarget, deployToVpsTarget, deleteFromVpsTarget } from './publishers/vpsAdapter.js';
 import { verifyWordpressTarget, deployToWordpressTarget, deleteFromWordpressTarget } from './publishers/wordpressAdapter.js';
+import { verifyS3Target, deployToS3Target, deleteFromS3Target } from './publishers/s3Adapter.js';
 
 // Phase 2 of the universal Website Analyzer + Adapter architecture — the
 // STANDARD ADAPTER CONTRACT only. This file does NOT select an adapter (that
@@ -179,9 +180,23 @@ export const wordpressAdapter = {
 // exported here purely as data, not wired into any dispatch anywhere in this
 // phase. Keyed by `method` to mirror publishTargets.js's own
 // METHOD_ADAPTERS shape.
+export const s3Adapter = {
+  method: 's3',
+  async verifyAccess({ config, token }) {
+    return normalizeVerifyResult(await verifyS3Target({ config, token }));
+  },
+  async publish({ target, project, entry, content, profile }) {
+    return normalizeAdapterResult(await deployToS3Target({ target, project, entry, content, siteProfile: profile }));
+  },
+  async cleanup({ target, entry }) {
+    return normalizeAdapterResult(await deleteFromS3Target({ target, entry }));
+  },
+};
+
 export const STANDARD_ADAPTERS = {
   github: githubAdapter,
   vercel: vercelAdapter,
   vps: vpsAdapter,
   wordpress: wordpressAdapter,
+  s3: s3Adapter,
 };

@@ -478,6 +478,7 @@ export function renderShellWrappers(shell) {
 // re-published through its own connection, targetChoice.js).
 export function isStaticPage(entry, { deploymentTarget, sourceTarget }) {
   if (deploymentTarget?.method === 'vps' && deploymentTarget.config?.sshHost) return true;
+  if (deploymentTarget?.method === 's3') return true;
   if (sourceTarget?.method !== 'github') return false;
   if (sourceTarget.config?.pseoOutputFolder) return true;
   return /\.html(\?|$)/i.test(entry.page_path || entry.expected_url || '');
@@ -544,7 +545,7 @@ export function rerenderSummary(total, failures = [], skipped = [], logTag = LOG
 // GitHub source with no deployment target (static fallback or output folder;
 // a React/Next.js repo just never uses its shell).
 export function projectUsesShell({ deploymentTarget, sourceTarget }) {
-  return (deploymentTarget?.method === 'vps' && Boolean(deploymentTarget.config?.sshHost)) || sourceTarget?.method === 'github';
+  return (deploymentTarget?.method === 'vps' && Boolean(deploymentTarget.config?.sshHost)) || deploymentTarget?.method === 's3' || sourceTarget?.method === 'github';
 }
 
 async function readStoredShell(projectId) {

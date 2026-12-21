@@ -179,6 +179,7 @@ function describeTarget(target) {
   if (target.method === 'wordpress') return c.siteUrl || null;
   if (target.method === 'vercel') return c.projectName || c.projectId || null;
   if (target.method === 'vps') return c.sshHost || c.host || null;
+  if (target.method === 's3') return c.bucket ? `s3://${c.bucket}${c.prefix ? `/${c.prefix}` : ''}` : null;
   return null;
 }
 

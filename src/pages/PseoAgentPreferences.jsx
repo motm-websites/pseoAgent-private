@@ -91,7 +91,7 @@ export default function PseoAgentPreferences() {
           </Card>
 
           {/* Only static HTML pages (VPS upload, GitHub static files) use the stored header & footer. */}
-          {(publishMethod === 'vps' || publishMethod === 'github') && <SiteShellCard projectId={projectId} />}
+          {(publishMethod === 'vps' || publishMethod === 's3' || publishMethod === 'github') && <SiteShellCard projectId={projectId} />}
 
           <Card padding="lg">
             {prefs.credits && (

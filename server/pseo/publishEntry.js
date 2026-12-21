@@ -24,6 +24,7 @@ import { analyzePreviousPage, buildRegenerationRevisionNotes } from './regenerat
 import { removePageFromRepo } from './publishPage.js';
 import { removePageFromGithubTarget, publishStaticBatchToGithub } from './publishers/githubTargetPublisher.js';
 import { deleteFromVpsTarget } from './publishers/vpsAdapter.js';
+import { deleteFromS3Target } from './publishers/s3Adapter.js';
 import { deleteFromWordpressTarget } from './publishers/wordpressAdapter.js';
 import { collectPageStats, statsStep, statsToReuse } from './pageStats.js';
 import { buildChartSpecs } from './statCharts.js';
@@ -1304,6 +1305,9 @@ export async function deletePseoEntry({ project, entry, logTag = '[pseo:delete]'
       if (deploymentTarget?.method === 'vps') {
         console.log(`${logTag} removing artifact via connected VPS target — entryId=${entry.id}`);
         result.deployment = await deleteFromVpsTarget({ target: deploymentTarget, entry });
+      } else if (deploymentTarget?.method === 's3') {
+        console.log(`${logTag} removing artifact via connected S3 target — entryId=${entry.id}`);
+        result.deployment = await deleteFromS3Target({ target: deploymentTarget, entry });
       } else if (deploymentTarget?.method === 'wordpress') {
         console.log(`${logTag} removing artifact via connected WordPress target — entryId=${entry.id}`);
         result.deployment = await deleteFromWordpressTarget({ target: deploymentTarget, entry });

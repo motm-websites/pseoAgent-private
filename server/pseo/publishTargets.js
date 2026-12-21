@@ -5,6 +5,7 @@ import { verifyVercelTarget, deployToVercelTarget } from './publishers/vercelAda
 import { verifyVpsTarget, deployToVpsTarget } from './publishers/vpsAdapter.js';
 import { verifyWordpressTarget, deployToWordpressTarget } from './publishers/wordpressAdapter.js';
 import { verifyNextjsTarget, publishToNextjsTarget } from './publishers/nextjsPublisher.js';
+import { verifyS3Target, deployToS3Target } from './publishers/s3Adapter.js';
 
 // Swappable external-publishing-target architecture (CLAUDE.md §16):
 // publishEntry.js calls publishViaTarget() below without knowing or caring
@@ -15,12 +16,13 @@ import { verifyNextjsTarget, publishToNextjsTarget } from './publishers/nextjsPu
 // registry entry plus one file under publishers/, exactly as this comment
 // originally anticipated — publishEntry.js itself never needed to change for
 // any of them.
-const SUPPORTED_METHODS = ['github', 'nextjs', 'vercel', 'vps', 'wordpress'];
+const SUPPORTED_METHODS = ['github', 'nextjs', 'vercel', 'vps', 'wordpress', 's3'];
 
 const METHOD_ADAPTERS = {
   vercel: { verifyAccess: verifyVercelTarget, deploy: deployToVercelTarget },
   vps: { verifyAccess: verifyVpsTarget, deploy: deployToVpsTarget },
   wordpress: { verifyAccess: verifyWordpressTarget, deploy: deployToWordpressTarget },
+  s3: { verifyAccess: verifyS3Target, deploy: deployToS3Target },
 };
 
 // Never returns encrypted_credentials — this is the ONLY shape a publish
@@ -52,7 +54,7 @@ export function serializePublishTarget(row) {
 // make a committed/generated page live). No separate `role` column was added —
 // `method` already disambiguates this everywhere it matters.
 const SOURCE_METHODS = ['github', 'nextjs'];
-const DEPLOYMENT_METHODS = ['vercel', 'vps', 'wordpress'];
+const DEPLOYMENT_METHODS = ['vercel', 'vps', 'wordpress', 's3'];
 
 // Scoped by project_id + user_id — same ownership convention as every other
 // PSEO table (CLAUDE.md §9/§14). Returns EVERY row for the project (any

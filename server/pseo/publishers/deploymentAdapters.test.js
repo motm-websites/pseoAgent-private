@@ -1189,7 +1189,7 @@ test('registry: publishViaTarget still throws for a genuinely unsupported method
 });
 
 test('SUPPORTED_METHODS now includes every Final Stage adapter alongside the original github method', () => {
-  assert.deepEqual(SUPPORTED_METHODS, ['github', 'nextjs', 'vercel', 'vps', 'wordpress']);
+  assert.deepEqual(SUPPORTED_METHODS, ['github', 'nextjs', 'vercel', 'vps', 'wordpress', 's3']);
 });
 
 test('GitHub regression: verifyTargetCredentials("github") still works unchanged through the registry dispatch', async (t) => {
