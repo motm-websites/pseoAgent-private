@@ -285,7 +285,7 @@ export default function PseoAgentSetup() {
             <form onSubmit={handleSubmit} className="space-y-7" noValidate>
               <div className="space-y-5">
                 <div>
-                  <Field
+                  <Field noAutofill
                     label="Website URL"
                     required
                     type="url"
@@ -302,7 +302,7 @@ export default function PseoAgentSetup() {
                   <InlineError>{fieldErrors.websiteUrl}</InlineError>
                 </div>
 
-                <Field
+                <Field noAutofill
                   label="Company name (optional)"
                   placeholder="Acme Corp"
                   value={companyName}
@@ -313,7 +313,7 @@ export default function PseoAgentSetup() {
 
                 <KeywordsInput value={keywordInput} onChange={setKeywordInput} aiSuggest={aiSuggest} onAiSuggestChange={setAiSuggest} disabled={submitting} />
 
-                <Field
+                <Field noAutofill
                   label="Resource Page URL (optional)"
                   type="url"
                   inputMode="url"
@@ -374,7 +374,7 @@ export default function PseoAgentSetup() {
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <Field
+                          <Field noAutofill
                             label="Repository owner / org"
                             placeholder="acme-inc"
                             value={owner}
@@ -387,7 +387,7 @@ export default function PseoAgentSetup() {
                           <InlineError>{fieldErrors.owner}</InlineError>
                         </div>
                         <div>
-                          <Field
+                          <Field noAutofill
                             label="Repository name"
                             placeholder="acme-website"
                             value={repo}
@@ -402,7 +402,7 @@ export default function PseoAgentSetup() {
                       </div>
 
                       <div className="mt-3">
-                        <Field
+                        <Field noAutofill
                           label="Branch (optional)"
                           placeholder="main"
                           value={branch}
@@ -413,7 +413,7 @@ export default function PseoAgentSetup() {
                       </div>
 
                       <div className="mt-3">
-                        <Field
+                        <Field noAutofill
                           label="PSEO Output Folder (Optional)"
                           placeholder="pseo-pages"
                           name="pseo-output-folder"
@@ -428,8 +428,7 @@ export default function PseoAgentSetup() {
                       <div className="mt-3">
                         <Field
                           label="GitHub personal access token"
-                          type="password"
-                          autoComplete="new-password"
+                          secret
                           placeholder="ghp_…"
                           value={githubToken}
                           onChange={(e) => {

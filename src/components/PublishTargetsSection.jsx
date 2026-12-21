@@ -275,14 +275,14 @@ export default function PublishTargetsSection({ projectId }) {
             ) : (
               <form onSubmit={handleConnectSource} className="space-y-2">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <Field
+                  <Field noAutofill
                     label="Owner / org"
                     placeholder="acme-inc"
                     value={sourceForm.owner}
                     onChange={(e) => setSourceForm((f) => ({ ...f, owner: e.target.value }))}
                     disabled={sourceConnecting}
                   />
-                  <Field
+                  <Field noAutofill
                     label="Repository"
                     placeholder="acme-website"
                     value={sourceForm.repo}
@@ -290,14 +290,14 @@ export default function PublishTargetsSection({ projectId }) {
                     disabled={sourceConnecting}
                   />
                 </div>
-                <Field
+                <Field noAutofill
                   label="Branch (optional)"
                   placeholder="main"
                   value={sourceForm.branch}
                   onChange={(e) => setSourceForm((f) => ({ ...f, branch: e.target.value }))}
                   disabled={sourceConnecting}
                 />
-                <Field
+                <Field noAutofill
                   label="PSEO Output Folder (Optional)"
                   placeholder="pseo-pages"
                   name="pseo-output-folder"
@@ -309,8 +309,7 @@ export default function PublishTargetsSection({ projectId }) {
                 />
                 <Field
                   label="Personal access token"
-                  type="password"
-                  autoComplete="new-password"
+                  secret
                   placeholder="ghp_…"
                   value={sourceForm.token}
                   onChange={(e) => setSourceForm((f) => ({ ...f, token: e.target.value }))}
